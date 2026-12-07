@@ -1,44 +1,79 @@
 # AI Internal CRM & Automation Platform
 
-A practical, modular internal CRM and workflow automation MVP combining a Kanban sales pipeline, AI document processing, human-in-the-loop proposal generation, automated follow-up sequences, and an event-driven workflow engine.
+A practical internal CRM for a small team: Kanban pipeline, client document
+intelligence, human-reviewed proposals, automated follow-ups, invoicing, and a
+workflow engine that records every automation run.
+
+The app runs with **zero API keys** using a deterministic local extractor and
+proposal template. Adding an OpenAI or Anthropic key upgrades the same
+endpoints without changing code or data.
+
+## What works
+
+- **Auth and roles** — first registered account becomes `admin`; admins add
+  teammates and promote/demote them. Everyone else is a `member`.
+- **Lead pipeline** — create, search, edit, drag-and-drop across seven stages,
+  activity timeline, notes, owner and deal value.
+- **Document intake** — upload PDF/TXT/MD/CSV/JSON, extract text, pull goals,
+  deliverables, timeline, budget, constraints, missing details and citations.
+  PDFs are page-limited; scanned PDFs are rejected with a clear error.
+- **Proposals** — generate drafts from processed documents, edit in the UI,
+  approve, then send. **Sending is blocked until a proposal is approved.**
+  Editing an approved proposal returns it to draft.
+- **Follow-ups** — sending a proposal schedules a 3-step sequence. An admin
+  dispatcher (button or background scheduler) sends due steps, retries failures
+  up to a configurable limit, and cancels the sequence when a reply arrives.
+- **Invoicing** — moving a lead to `won` drafts an invoice and schedules
+  onboarding; both subscribe to the same stage-change event.
+- **Admin panel** — team access, registered workflows, live due counts, manual
+  dispatcher run, and recent workflow runs with durations and failures.
+- **Auditability** — every workflow execution is stored in `workflow_runs`;
+  every send, extraction, generation, stage change and reply is on the lead
+  timeline.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI["Next.js Kanban & CRM UI"] --> API["FastAPI Backend"]
-    API --> DB[("PostgreSQL / SQLite")]
-    API --> BUS["Workflow Event Bus"]
-    BUS --> DOC["AI Document Extraction"]
-    BUS --> FU["Follow-Up Sequence Engine"]
-    BUS --> ONB["Onboarding / Invoicing Stubs"]
-    DOC --> AI["OpenAI / Claude / Local Fallback"]
+    UI["Next.js UI\nlogin · Kanban · drawer · admin"] --> API["FastAPI\nsigned bearer auth + routers"]
+    API --> DB[("SQLite / PostgreSQL")]
+    API --> BUS["Workflow event bus\nsavepoint per handler"]
+    BUS --> DOC["AI document extraction"]
+    BUS --> SEQ["Proposal follow-up sequence"]
+    BUS --> ONB["Won onboarding"]
+    BUS --> INV["Invoice generation"]
+    BUS --> AUD["Follow-up audit"]
+    DOC --> AI["OpenAI / Anthropic / local fallback"]
+    SEQ --> SCHED["Dispatcher + asyncio scheduler"]
 ```
 
-### Why This Structure?
-- **Core CRM vs. Workflows:** Core CRM entities (`Lead`, `Activity`, `Document`, `Proposal`, `FollowUp`) emit domain events (`document.uploaded`, `opportunity.stage_changed`, `follow_up.reply_received`).
-- **Extensible by Design:** New workflows (e.g., Invoice Generation, Client Onboarding) subscribe to domain events in `backend/app/workflows/handlers.py` and log every execution to `workflow_runs` without modifying core CRM models or routes.
-- **Zero-Key Local Demo:** Works out of the box with SQLite and a deterministic local extractor/drafter, and switches cleanly to PostgreSQL + OpenAI/Claude via `.env`.
+- Core CRM routes (`app/api/*`) own CRUD and emit domain events.
+- Workflows (`app/workflows/handlers.py`) subscribe to events. Each handler runs
+  in its own savepoint; a failure is recorded without rolling back the business
+  transaction that triggered it.
+- `app/workflows/dispatcher.py` sends due follow-ups in batches and emits
+  `follow_up.sent` after committing.
+- `app/workflows/scheduler.py` runs the dispatcher on an interval inside the API
+  process. It is deliberately small; for multi-instance deployments run the
+  dispatcher as a single worker or move it to a queue.
 
-## Quick Start
+## Quick start
 
-### 1. Backend (FastAPI)
+### Backend
 
 ```powershell
 cd backend
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-Run tests:
+On first start the app creates the SQLite database, applies the Alembic
+migration, registers workflows, and starts the scheduler. Open
+`http://localhost:8000/docs` for the API.
 
-```powershell
-cd backend
-.\.venv\Scripts\pytest -v
-```
-
-### 2. Frontend (Next.js)
+### Frontend
 
 ```powershell
 cd frontend
@@ -46,4 +81,164 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+If the API is not on `http://localhost:8000`, create `frontend/.env.local` with
+`NEXT_PUBLIC_API_URL=http://localhost:<port>` before starting Next.js.
+
+Open `http://localhost:3000`.
+
+1. Choose **Create account** on first run — this account becomes admin.
+2. Create a lead, open it, upload a brief, generate a proposal.
+3. Review/edit it, **Approve**, then **Send**.
+4. Use **Send due now** or **Run automation** to dispatch follow-ups.
+5. Move the lead to **Won** to create the draft invoice.
+6. Open the account menu → **Admin & automation** to add teammates and inspect
+   workflow runs.
+
+## Configuration
+
+Copy `.env.example` to `backend/.env` and adjust as needed.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | `sqlite:///./crm_automation.db` | SQLAlchemy URL. Use PostgreSQL in production. |
+| `UPLOAD_DIR` | `uploads` | Where uploaded documents are stored. |
+| `AUTO_MIGRATE` | `true` | Create/upgrade the schema at startup. |
+| `JWT_SECRET` | dev value | **Change in production.** Signs bearer tokens. |
+| `ACCESS_TOKEN_TTL_MINUTES` | `720` | Token lifetime (12 hours). |
+| `AI_PROVIDER` | `local` | `local`, `openai`, or `anthropic`. |
+| `OPENAI_API_KEY` | empty | Enables the OpenAI provider when set. |
+| `ANTHROPIC_API_KEY` | empty | Enables the Anthropic provider when set. |
+| `OPENAI_MODEL` / `ANTHROPIC_MODEL` | sensible defaults | Model names. |
+| `EMAIL_WEBHOOK_URL` | empty | If set, follow-ups POST there; otherwise simulated. |
+| `CALENDAR_WEBHOOK_URL` | empty | If set, onboarding events POST there; otherwise simulated. |
+| `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins. |
+| `SCHEDULER_ENABLED` | `true` | Run the in-process follow-up scheduler. |
+| `DISPATCH_INTERVAL_SECONDS` | `60` | Scheduler interval. |
+| `FOLLOW_UP_MAX_ATTEMPTS` | `3` | Retry limit before a follow-up is marked failed. |
+| `MAX_UPLOAD_BYTES` | `10485760` | Upload size cap. |
+| `MAX_PDF_PAGES` | `40` | PDF page processing cap. |
+
+### AI behaviour
+
+Both extraction and drafting go through `app/services/llm.py`. Every call
+records whether output was AI-generated and which model produced it. If the
+provider is unconfigured, times out, or returns malformed JSON, the request
+falls back to the deterministic extractor/template and stores the provider error
+on the result — a document or proposal is never lost because an API key is
+missing.
+
+## Workflows and extensibility
+
+Events currently emitted:
+
+- `document.uploaded`
+- `opportunity.stage_changed`
+- `follow_up.reply_received`
+- `follow_up.sent`
+
+Subscribers are registered in `register_workflows()`:
+
+| Event | Workflow |
+| --- | --- |
+| `document.uploaded` | `ai_document_extraction` |
+| `opportunity.stage_changed` | `proposal_followup_sequence` (to `proposal_sent`) |
+| `opportunity.stage_changed` | `won_onboarding` (to `won`) |
+| `opportunity.stage_changed` | `invoice_generation` (to `won`) |
+| `follow_up.reply_received` | `stop_follow_ups_on_reply` |
+| `follow_up.sent` | `follow_up_audit` |
+
+To add a workflow (for example, a welcome email on `won`), write a handler that
+returns a dict and subscribe it:
+
+```python
+from app.workflows.engine import event_bus
+
+
+def handle_won_welcome(db, lead_id, payload):
+    ...
+    return {"status": "completed"}
+
+
+event_bus.subscribe("opportunity.stage_changed", "won_welcome", handle_won_welcome)
+```
+
+Handlers receive a `Session`, the lead id (which may be `None`), and the event
+payload. Return `{"status": "failed", ...}` to mark the run failed; raise for an
+unexpected error and the engine records it without breaking the caller.
+
+## Follow-up dispatch
+
+Two ways to run it:
+
+- **UI** — *Run automation* in the header, *Send due now* in a lead drawer, or
+  *Run follow-up dispatcher* in the admin panel.
+- **Background** — `scheduler_loop` calls `dispatch_due_follow_ups` every
+  `DISPATCH_INTERVAL_SECONDS` while the API is running.
+
+Each run sends only `scheduled` steps whose `scheduled_for` is due, increments
+`attempts`, stores `last_error`, sets `sent_at`, and emits `follow_up.sent`.
+Failures stay scheduled until `FOLLOW_UP_MAX_ATTEMPTS`, then become `failed`.
+
+## Migrations and existing databases
+
+Alembic lives in `backend/migrations`; the current head is created by
+`alembic revision --autogenerate`. `init_db()` behaves as follows:
+
+- **New database** — runs `alembic upgrade head`.
+- **Legacy MVP database (no `alembic_version`)** — creates missing tables,
+  additively adds new columns (`leads.owner_id`, document/proposal/follow-up
+  fields, `duration_ms`, etc.), preserves existing rows, then stamps the head.
+- **Current database** — runs an upgrade, which is idempotent.
+
+To stamp/adopt an existing database manually:
+
+```powershell
+cd backend
+.\.venv\Scripts\alembic stamp head
+```
+
+## Tests
+
+Backend tests use a temporary SQLite database per test and override the FastAPI
+database dependency, so they never touch your real data.
+
+```powershell
+cd backend
+.\.venv\Scripts\pytest -q
+.\.venv\Scripts\pytest -q --cov=app --cov-report=term-missing
+```
+
+Current suite: auth, users, leads, documents, proposals, follow-ups, invoices,
+workflow engine/handlers, scheduler, migrations (fresh + legacy adoption),
+services/LLM fallbacks, integrations and dashboard.
+
+For a live end-to-end check against a running server:
+
+```powershell
+# terminal 1
+cd backend
+$env:DATABASE_URL="sqlite:///./_e2e.db"
+$env:UPLOAD_DIR="./_e2e_uploads"
+uvicorn app.main:app --port 8010
+
+# terminal 2
+cd backend
+.\.venv\Scripts\python scripts\e2e_smoke.py http://127.0.0.1:8010
+```
+
+The smoke test covers registration, login, anonymous rejection, lead creation,
+document upload/extraction, proposal approval gating, editing/versioning,
+sending, sequence creation, dispatch, reply handling, win/invoice, workflow
+audit and dashboard totals.
+
+## Production notes
+
+- Set a strong `JWT_SECRET` and use PostgreSQL (`DATABASE_URL`).
+- Serve the frontend and API over HTTPS; restrict `CORS_ORIGINS`.
+- Run one dispatcher worker, or replace the in-process scheduler with a queue.
+- Point `EMAIL_WEBHOOK_URL` at your mail provider; the payload is
+  `{to, subject, body, lead_id}`.
+- Uploaded files live on local disk. For multi-instance deployments, back
+  `UPLOAD_DIR` with shared/object storage.
+- Back up the database and uploads together; proposal/document rows reference
+  stored files.

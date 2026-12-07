@@ -1,5 +1,12 @@
-"""Event-driven workflow engine so new automations plug in without modifying core CRM."""
+"""Event-driven workflow engine so new automations plug in without touching core CRM.
 
+Each subscriber runs inside a savepoint: a failing workflow can never leave
+half-written rows behind or poison the request's session, and every execution
+is recorded in ``workflow_runs`` with its duration and result.
+"""
+
+import logging
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
@@ -7,6 +14,8 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.models import WorkflowRun
+
+logger = logging.getLogger(__name__)
 
 WorkflowHandler = Callable[[Session, int | None, dict[str, Any]], dict[str, Any]]
 
@@ -21,6 +30,14 @@ class WorkflowEventBus:
         if workflow_name not in existing:
             self._subscribers[event_name].append((workflow_name, handler))
 
+    def subscribers(self) -> list[tuple[str, str]]:
+        """Return ``(event_name, workflow_name)`` pairs — used by the admin UI."""
+        return [
+            (event_name, name)
+            for event_name, handlers in sorted(self._subscribers.items())
+            for name, _ in handlers
+        ]
+
     def emit(
         self,
         db: Session,
@@ -32,7 +49,7 @@ class WorkflowEventBus:
         payload = payload or {}
         runs: list[WorkflowRun] = []
 
-        for workflow_name, handler in self._subscribers.get(event_name, []):
+        for workflow_name, handler in list(self._subscribers.get(event_name, [])):
             run = WorkflowRun(
                 event_name=event_name,
                 workflow_name=workflow_name,
@@ -41,21 +58,28 @@ class WorkflowEventBus:
                 payload=payload,
                 result={},
             )
+            # Commit the audit row first so a crash mid-handler is still traceable.
             db.add(run)
-            db.flush()
+            db.commit()
+            db.refresh(run)
 
+            started = time.perf_counter()
             try:
-                result = handler(db, lead_id, payload)
-                run.status = "completed"
-                run.result = result or {}
-            except Exception as exc:
+                with db.begin_nested():
+                    result = handler(db, lead_id, payload) or {}
+                run.status = "failed" if result.get("status") == "failed" else "completed"
+                run.result = result
+            except Exception as exc:  # noqa: BLE001 - isolate one workflow from the rest
+                logger.exception("Workflow %s failed for event %s", workflow_name, event_name)
                 run.status = "failed"
-                run.result = {"error": str(exc)}
+                run.result = {"error": str(exc), "error_type": type(exc).__name__}
 
+            run.duration_ms = int((time.perf_counter() - started) * 1000)
             db.add(run)
+            db.commit()
+            db.refresh(run)
             runs.append(run)
 
-        db.commit()
         return runs
 
 
