@@ -12,6 +12,7 @@ import {
   Settings,
   ShieldCheck,
   TrendingUp,
+  Upload,
   Users,
   Workflow,
   Zap,
@@ -21,6 +22,7 @@ import Board from "@/components/Board";
 import LeadDrawer from "@/components/LeadDrawer";
 import LoginScreen from "@/components/LoginScreen";
 import NewLeadModal from "@/components/NewLeadModal";
+import UploadDocumentModal from "@/components/UploadDocumentModal";
 import {
   ApiError,
   api,
@@ -39,6 +41,7 @@ export default function HomePage() {
   const [due, setDue] = useState<{ due: number; scheduled: number } | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<number | null>(null);
   const [showNewLead, setShowNewLead] = useState(false);
+  const [showUploadDocument, setShowUploadDocument] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -244,6 +247,14 @@ export default function HomePage() {
             )}
 
             <button
+              onClick={() => setShowUploadDocument(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+              title="Upload a document from your PC and attach it to a lead"
+            >
+              <Upload className="h-3.5 w-3.5" /> Upload document
+            </button>
+
+            <button
               onClick={() => setShowNewLead(true)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
             >
@@ -331,6 +342,20 @@ export default function HomePage() {
           onClose={() => setSelectedLeadId(null)}
           onLeadChanged={() => void refreshAll()}
           onSessionError={() => logout("Your session expired. Please sign in again.")}
+        />
+      )}
+
+      {showUploadDocument && (
+        <UploadDocumentModal
+          leads={leads}
+          initialLeadId={selectedLeadId}
+          onClose={() => setShowUploadDocument(false)}
+          onUpload={async (leadId, file) => {
+            await api.uploadDocument(leadId, file);
+            setShowUploadDocument(false);
+            await refreshAll();
+            setSelectedLeadId(leadId);
+          }}
         />
       )}
 

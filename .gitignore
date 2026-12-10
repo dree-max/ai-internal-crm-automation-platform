@@ -22,6 +22,7 @@ npm-debug.log*
 .env
 .env.local
 uploads/
+logs/
 
 # IDE / OS
 .DS_Store

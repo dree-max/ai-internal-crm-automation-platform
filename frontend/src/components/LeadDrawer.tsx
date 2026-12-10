@@ -202,7 +202,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Bot className="h-4 w-4 text-indigo-400" /> AI document processing
             </h3>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs hover:bg-zinc-800">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500">
               {busyAction === "upload" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
@@ -225,6 +225,10 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
               />
             </label>
           </div>
+          <p className="mb-2 text-[11px] text-zinc-500">
+            Attach a brief or RFP from your PC — PDF, TXT, MD, CSV or JSON (max 10 MB). Extraction runs
+            automatically.
+          </p>
 
           <div className="space-y-2">
             {documents.length === 0 && (
