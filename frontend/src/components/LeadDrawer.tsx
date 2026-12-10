@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity as ActivityIcon,
   AlertTriangle,
@@ -75,8 +75,13 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
   const [selectedProposalId, setSelectedProposalId] = useState<number | null>(null);
   const [draftContent, setDraftContent] = useState("");
   const [draftTitle, setDraftTitle] = useState("");
+  const proposalsSectionRef = useRef<HTMLElement | null>(null);
+  const invoicesSectionRef = useRef<HTMLElement | null>(null);
+  const landedForRef = useRef<string | null>(null);
 
   const isAdmin = user.role === "admin";
+  const isDocumentStage = ["new_lead", "qualified", "doc_review"].includes(lead.stage);
+  const isProposalStage = ["proposal_draft", "proposal_sent", "won"].includes(lead.stage);
 
   const handleError = useCallback(
     (err: unknown) => {
@@ -127,6 +132,29 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
     setDraftContent(proposal.content_markdown);
     setDraftTitle(proposal.title);
   }
+
+  // Stage-aware landing: open the section that matches the lead's pipeline stage
+  // instead of always starting at document processing.
+  useEffect(() => {
+    if (loading) return;
+    const landingKey = `${lead.id}:${lead.stage}`;
+    if (landedForRef.current === landingKey) return;
+
+    if (lead.stage === "won" && invoices.length > 0) {
+      landedForRef.current = landingKey;
+      // No cleanup on purpose: returning one would cancel the scroll when the
+      // auto-open re-render immediately re-runs this effect.
+      setTimeout(() => invoicesSectionRef.current?.scrollIntoView({ block: "start" }), 120);
+      return;
+    }
+
+    if (!isProposalStage || proposals.length === 0) return;
+    landedForRef.current = landingKey;
+    if (selectedProposalId === null) {
+      openProposal(proposals.reduce((a, b) => (b.id > a.id ? b : a)));
+    }
+    setTimeout(() => proposalsSectionRef.current?.scrollIntoView({ block: "start" }), 120);
+  }, [loading, lead.id, lead.stage, invoices.length, isProposalStage, proposals, selectedProposalId]);
 
   async function run(key: string, action: () => Promise<void>) {
     setBusyAction(key);
@@ -201,6 +229,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
           <div className="mb-2 flex items-center justify-between">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Bot className="h-4 w-4 text-indigo-400" /> AI document processing
+              {isDocumentStage && <Badge tone="indigo">Current stage</Badge>}
             </h3>
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-indigo-500">
               {busyAction === "upload" ? (
@@ -317,10 +346,11 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
         </section>
 
         {/* ---------------------------------------------------------- proposals */}
-        <section>
+        <section ref={proposalsSectionRef}>
           <div className="mb-2 flex items-center justify-between">
             <h3 className="flex items-center gap-2 text-sm font-semibold">
               <FileText className="h-4 w-4 text-indigo-400" /> Proposals
+              {isProposalStage && <Badge tone="indigo">Current stage</Badge>}
             </h3>
           </div>
 
@@ -557,9 +587,10 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
 
         {/* ---------------------------------------------------------- invoices */}
         {invoices.length > 0 && (
-          <section>
+          <section ref={invoicesSectionRef}>
             <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
               <Receipt className="h-4 w-4 text-indigo-400" /> Invoices
+              {lead.stage === "won" && <Badge tone="green">Current stage</Badge>}
             </h3>
             <div className="space-y-1.5">
               {invoices.map((invoice) => (
