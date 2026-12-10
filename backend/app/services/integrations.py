@@ -1,17 +1,45 @@
 """Thin adapters for outbound email/calendar.
 
 Each adapter returns a normalised result dict with a ``delivered``/``scheduled``
-flag. When no webhook is configured the call is simulated (and reported as
-such) so the whole automation chain is testable end to end without credentials.
+flag. Email is sent via SMTP when ``SMTP_HOST`` is configured, else via the
+webhook adapter when ``EMAIL_WEBHOOK_URL`` is set, else simulated (and
+reported as such) so the whole automation chain stays testable end to end
+without credentials.
 """
+
+import smtplib
+from email.message import EmailMessage
 
 import httpx
 
 from app.config import settings
 
 
+def _send_via_smtp(to_email: str, subject: str, body: str) -> dict:
+    from_addr = settings.smtp_from_email or settings.smtp_username or "crm@localhost"
+    message = EmailMessage()
+    message["From"] = from_addr
+    message["To"] = to_email
+    message["Subject"] = subject
+    message.set_content(body)
+    try:
+        smtp_cls = smtplib.SMTP_SSL if settings.smtp_port == 465 else smtplib.SMTP
+        with smtp_cls(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            if settings.smtp_use_tls and settings.smtp_port != 465:
+                server.starttls()
+            if settings.smtp_username:
+                server.login(settings.smtp_username, settings.smtp_password)
+            server.send_message(message)
+        return {"delivered": True, "status_code": 250, "mode": "smtp", "error": ""}
+    except Exception as exc:
+        return {"delivered": False, "error": str(exc), "mode": "smtp"}
+
+
 def send_email_notification(to_email: str, subject: str, body: str) -> dict:
-    """Send an email via the configured webhook adapter, or simulate in local dev."""
+    """Send an email via SMTP if configured, else webhook, else simulate in local dev."""
+    if settings.smtp_host:
+        return _send_via_smtp(to_email, subject, body)
+
     if settings.email_webhook_url:
         try:
             resp = httpx.post(

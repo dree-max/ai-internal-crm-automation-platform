@@ -103,13 +103,15 @@ Copy `.env.example` to `backend/.env` and adjust as needed.
 | `DATABASE_URL` | `sqlite:///./crm_automation.db` | SQLAlchemy URL. Use PostgreSQL in production. |
 | `UPLOAD_DIR` | `uploads` | Where uploaded documents are stored. |
 | `AUTO_MIGRATE` | `true` | Create/upgrade the schema at startup. |
-| `JWT_SECRET` | dev value | **Change in production.** Signs bearer tokens. |
+| `ENVIRONMENT` | `development` | `production` refuses startup unless `JWT_SECRET` is strong (≥32 chars, not the dev default). |
+| `JWT_SECRET` | dev value | Signs bearer tokens. **Must be changed in production.** |
 | `ACCESS_TOKEN_TTL_MINUTES` | `720` | Token lifetime (12 hours). |
 | `AI_PROVIDER` | `local` | `local`, `openai`, or `anthropic`. |
 | `OPENAI_API_KEY` | empty | Enables the OpenAI provider when set. |
 | `ANTHROPIC_API_KEY` | empty | Enables the Anthropic provider when set. |
 | `OPENAI_MODEL` / `ANTHROPIC_MODEL` | sensible defaults | Model names. |
-| `EMAIL_WEBHOOK_URL` | empty | If set, follow-ups POST there; otherwise simulated. |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM_EMAIL` / `SMTP_USE_TLS` | empty / `587` | Real email delivery when `SMTP_HOST` is set (587 STARTTLS, 465 implicit TLS). |
+| `EMAIL_WEBHOOK_URL` | empty | Only used when SMTP is unset; otherwise sends are simulated. |
 | `CALENDAR_WEBHOOK_URL` | empty | If set, onboarding events POST there; otherwise simulated. |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins. |
 | `SCHEDULER_ENABLED` | `true` | Run the in-process follow-up scheduler. |
@@ -233,12 +235,49 @@ audit and dashboard totals.
 
 ## Production notes
 
-- Set a strong `JWT_SECRET` and use PostgreSQL (`DATABASE_URL`).
+SQLite is for local development only. For real use, run PostgreSQL.
+
+### PostgreSQL
+
+Option A — Docker (whole stack: Postgres + API + frontend):
+
+```powershell
+$env:JWT_SECRET = "<generated secret, at least 32 characters>"
+$env:POSTGRES_PASSWORD = "<strong password>"
+docker compose up --build
+```
+
+Option B — your own PostgreSQL (a local install or a free cloud instance,
+e.g. Neon/Supabase/Railway), then set in `backend/.env`:
+
+```
+DATABASE_URL=postgresql+psycopg://user:password@host:5432/crm
+```
+
+A fresh database is migrated at startup (`AUTO_MIGRATE=true`, Alembic).
+To move existing SQLite data across (row ids preserved, sequences reset;
+the target must be empty):
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\migrate_sqlite_to_postgres.py --target-url "postgresql+psycopg://user:password@host:5432/crm"
+```
+
+### Security and email
+
+- With `ENVIRONMENT=production` the app **refuses to start** unless
+  `JWT_SECRET` is at least 32 characters and not the known dev default.
+  Generate one: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+  Changing the secret invalidates existing tokens (users sign in again).
+- Real email: set `SMTP_HOST`, `SMTP_PORT` (587 STARTTLS or 465 implicit
+  TLS), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`. Without SMTP,
+  `EMAIL_WEBHOOK_URL` is used if set, otherwise sends are simulated and
+  nobody actually receives mail.
 - Serve the frontend and API over HTTPS; restrict `CORS_ORIGINS`.
+  `NEXT_PUBLIC_API_URL` is a build-time frontend setting (Docker build arg).
 - Run one dispatcher worker, or replace the in-process scheduler with a queue.
-- Point `EMAIL_WEBHOOK_URL` at your mail provider; the payload is
-  `{to, subject, body, lead_id}`.
-- Uploaded files live on local disk. For multi-instance deployments, back
-  `UPLOAD_DIR` with shared/object storage.
-- Back up the database and uploads together; proposal/document rows reference
-  stored files.
+- Uploaded files live on local disk (`UPLOAD_DIR`, a Docker volume in
+  compose). For multi-instance deployments, back it with shared/object
+  storage.
+- Back up the database (`pg_dump`) and uploads together; proposal/document
+  rows reference stored files.
