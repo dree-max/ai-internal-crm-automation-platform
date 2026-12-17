@@ -57,6 +57,9 @@ export default function NewLeadModal({ onClose, onCreate }: Props) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create new lead"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

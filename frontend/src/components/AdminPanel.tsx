@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, Loader2, Play, Plus, Shield, UserPlus, UserX, X } from "lucide-react";
+import { Activity, Loader2, Mail, Play, Plus, Send, Shield, UserPlus, UserX, X } from "lucide-react";
 import {
   ApiError,
   api,
   type DispatchResult,
+  type EmailDeliveryStatus,
+  type EmailTestResult,
   type Subscriber,
   type User,
   type WorkflowRun,
@@ -24,6 +26,9 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [due, setDue] = useState<{ due: number; scheduled: number } | null>(null);
   const [lastDispatch, setLastDispatch] = useState<DispatchResult | null>(null);
+  const [emailStatus, setEmailStatus] = useState<EmailDeliveryStatus | null>(null);
+  const [testEmail, setTestEmail] = useState("");
+  const [testResult, setTestResult] = useState<EmailTestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [showInvite, setShowInvite] = useState(false);
@@ -47,16 +52,18 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
 
   const refresh = useCallback(async () => {
     try {
-      const [userList, runList, subList, dueCount] = await Promise.all([
+      const [userList, runList, subList, dueCount, emailInfo] = await Promise.all([
         api.listUsers(),
         api.listWorkflowRuns({ limit: 40 }),
         api.listSubscribers(),
         api.dueFollowUps(),
+        api.getEmailStatus(),
       ]);
       setUsers(userList);
       setRuns(runList);
       setSubscribers(subList);
       setDue(dueCount);
+      setEmailStatus(emailInfo);
       setError(null);
     } catch (err) {
       handleError(err);
@@ -87,12 +94,49 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
     }
   }
 
+  async function submitTestEmail(event: React.FormEvent) {
+    event.preventDefault();
+    const recipient = testEmail.trim();
+    if (!recipient) return;
+    setBusy("email-test");
+    setError(null);
+    setTestResult(null);
+    try {
+      const result = await api.sendTestEmail(recipient);
+      setTestResult(result);
+      if (result.delivered) setTestEmail("");
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const emailModeLabel = !emailStatus
+    ? "…"
+    : emailStatus.mode === "smtp"
+      ? `SMTP · ${emailStatus.host}:${emailStatus.port}`
+      : emailStatus.mode === "webhook"
+        ? "Webhook"
+        : "Simulated";
+
+  const emailModeTone = !emailStatus
+    ? "bg-white/[0.06] text-zinc-400"
+    : emailStatus.mode === "smtp"
+      ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-inset ring-emerald-400/20"
+      : emailStatus.mode === "webhook"
+        ? "bg-sky-500/15 text-sky-300 ring-1 ring-inset ring-sky-400/20"
+        : "bg-amber-500/15 text-amber-300 ring-1 ring-inset ring-amber-400/20";
+
   const inputClass =
     "w-full rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-indigo-400/70";
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Admin & automation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -129,6 +173,7 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
               {users.map((member) => (
                 <div
                   key={member.id}
+                  data-testid={`user-row-${member.email}`}
                   className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2.5 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -343,7 +388,7 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
             <h4 className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-500">
               <Activity className="h-3 w-3" /> Recent runs
             </h4>
-            <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+            <div data-testid="workflow-runs" className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
               {runs.length === 0 && (
                 <p className="rounded-xl border border-dashed border-white/[0.1] px-3 py-6 text-center text-[11px] text-zinc-500">
                   No workflow runs yet. They appear as leads move through the pipeline.
@@ -376,6 +421,79 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
             </div>
           </section>
         </div>
+
+        {/* email delivery */}
+        <section className="border-t border-white/[0.06] px-5 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+                <Mail className="h-3.5 w-3.5" />
+              </span>
+              <div>
+                <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-400">
+                  Email delivery
+                </h3>
+                <p className="mt-0.5 text-[10px] leading-relaxed text-zinc-500">
+                  {emailStatus?.mode === "smtp"
+                    ? `Proposal sends and follow-ups go out via ${emailStatus.host}:${emailStatus.port}${emailStatus.from_email ? ` as ${emailStatus.from_email}` : ""}.`
+                    : emailStatus?.mode === "webhook"
+                      ? "Proposal sends and follow-ups are posted to EMAIL_WEBHOOK_URL."
+                      : "Emails are simulated — nothing leaves this machine. Add SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM_EMAIL to backend/.env, then restart the API to send real email."}
+                </p>
+              </div>
+            </div>
+            <span
+              data-testid="email-mode"
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium ${emailModeTone}`}
+            >
+              {emailModeLabel}
+            </span>
+          </div>
+
+          <form onSubmit={submitTestEmail} className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              type="email"
+              required
+              aria-label="Test email recipient"
+              value={testEmail}
+              onChange={(event) => setTestEmail(event.target.value)}
+              placeholder="Send a test email to…"
+              className={`${inputClass} max-w-xs flex-1`}
+            />
+            <button
+              type="submit"
+              disabled={busy === "email-test" || !testEmail.trim()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-white/[0.08] disabled:opacity-50"
+            >
+              {busy === "email-test" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Send className="h-3 w-3" />
+              )}
+              Send test email
+            </button>
+          </form>
+
+          {testResult && (
+            <div
+              role="status"
+              data-testid="email-test-result"
+              className={`mt-2.5 rounded-xl px-3.5 py-2.5 text-[11px] ${
+                testResult.delivered
+                  ? "border border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-200"
+                  : "border border-rose-500/30 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              {testResult.delivered
+                ? testResult.mode === "smtp"
+                  ? `Test email delivered to ${testResult.to} via SMTP.`
+                  : testResult.mode === "webhook"
+                    ? `Test email delivered to ${testResult.to} via webhook.`
+                    : `Simulated delivery to ${testResult.to} — configure SMTP to send for real.`
+                : `Test email failed (${testResult.mode}): ${testResult.error || "unknown error"}`}
+            </div>
+          )}
+        </section>
 
         {error && (
           <div className="mx-5 mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">

@@ -35,6 +35,42 @@ def _send_via_smtp(to_email: str, subject: str, body: str) -> dict:
         return {"delivered": False, "error": str(exc), "mode": "smtp"}
 
 
+def email_delivery_status() -> dict:
+    """Describe the active outbound email mode without exposing secrets."""
+    if settings.smtp_host:
+        return {
+            "mode": "smtp",
+            "configured": True,
+            "host": settings.smtp_host,
+            "port": settings.smtp_port,
+            "username": settings.smtp_username,
+            "from_email": settings.smtp_from_email or settings.smtp_username,
+            "use_tls": settings.smtp_use_tls,
+            "webhook_configured": bool(settings.email_webhook_url),
+        }
+    if settings.email_webhook_url:
+        return {
+            "mode": "webhook",
+            "configured": True,
+            "host": "",
+            "port": 0,
+            "username": "",
+            "from_email": "",
+            "use_tls": False,
+            "webhook_configured": True,
+        }
+    return {
+        "mode": "simulated",
+        "configured": False,
+        "host": "",
+        "port": 0,
+        "username": "",
+        "from_email": "",
+        "use_tls": False,
+        "webhook_configured": False,
+    }
+
+
 def send_email_notification(to_email: str, subject: str, body: str) -> dict:
     """Send an email via SMTP if configured, else webhook, else simulate in local dev."""
     if settings.smtp_host:

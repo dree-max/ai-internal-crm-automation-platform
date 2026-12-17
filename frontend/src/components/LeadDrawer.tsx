@@ -126,11 +126,17 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
     }
   }, [lead.id, handleError]);
 
+  // Only reset per-lead UI state when a different lead is opened; keeping this
+  // separate from refresh() means a parent re-render (which may recreate the
+  // refresh callback) never clears the proposal the user is currently editing.
   useEffect(() => {
     setLoading(true);
     setSelectedProposalId(null);
+  }, [lead.id]);
+
+  useEffect(() => {
     void refresh();
-  }, [lead.id, refresh]);
+  }, [refresh]);
 
   // Stage-aware landing: when a different lead is opened, jump to the tab that
   // matches its pipeline stage (documents -> proposals -> invoices).
@@ -221,12 +227,15 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                 <select
                   aria-label="Lead stage"
                   value={lead.stage}
-                  onChange={(event) =>
-                    run("stage", async () => {
-                      await api.updateLead(lead.id, { stage: event.target.value });
+                  onChange={(event) => {
+                    const nextStage = event.target.value;
+                    void run("stage", async () => {
+                      await api.updateLead(lead.id, { stage: nextStage });
+                      await refresh();
+                      if (nextStage === "won") setActiveTab("invoices");
                       onLeadChanged();
-                    })
-                  }
+                    });
+                  }}
                   className="cursor-pointer rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] text-zinc-200 transition hover:border-white/20"
                 >
                   {STAGES.map((stage) => (
@@ -245,6 +254,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                 onClick={() => void refresh()}
                 className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
                 title="Refresh"
+                aria-label="Refresh lead record"
               >
                 <RefreshCw className="h-4 w-4" />
               </button>
@@ -252,6 +262,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                 onClick={onClose}
                 className="rounded-lg p-1.5 text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
                 title="Close (Esc)"
+                aria-label="Close (Esc)"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -369,7 +380,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                                     : "amber"
                               }
                             >
-                              <span className="capitalize">{document.status}</span>
+                              <span>{document.status.charAt(0).toUpperCase() + document.status.slice(1)}</span>
                             </Badge>
                             <button
                               title="Re-run extraction"
@@ -501,7 +512,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                                         : "zinc"
                                 }
                               >
-                                <span className="capitalize">{proposal.status}</span>
+                                <span>{proposal.status.charAt(0).toUpperCase() + proposal.status.slice(1)}</span>
                               </Badge>
                               <Badge tone={proposal.ai_generated ? "indigo" : "zinc"}>
                                 {proposal.ai_generated ? `AI · ${proposal.model_name}` : "Template"}
@@ -556,12 +567,14 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                         {selectedProposalId === proposal.id && (
                           <div className="mt-3 space-y-2">
                             <input
+                              aria-label="Proposal title"
                               value={draftTitle}
                               onChange={(event) => setDraftTitle(event.target.value)}
                               disabled={proposal.status === "sent" || proposal.status === "accepted"}
                               className="w-full rounded-lg border border-white/[0.1] bg-zinc-950/70 px-2.5 py-1.5 text-xs font-medium outline-none transition focus:border-indigo-400/70 disabled:opacity-60"
                             />
                             <textarea
+                              aria-label="Proposal content"
                               value={draftContent}
                               onChange={(event) => setDraftContent(event.target.value)}
                               rows={18}
@@ -677,7 +690,10 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                                   : "amber"
                           }
                         >
-                          <span className="capitalize">{followUp.status.replace("_", " ")}</span>
+                          {(() => {
+                            const label = followUp.status.replace("_", " ");
+                            return <span>{label.charAt(0).toUpperCase() + label.slice(1)}</span>;
+                          })()}
                         </Badge>
                       </div>
                     ))}
@@ -712,7 +728,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
                         <span className="flex items-center gap-2">
                           <span className="text-zinc-500">due {fmt(invoice.due_at)}</span>
                           <Badge tone={invoice.status === "paid" ? "green" : "zinc"}>
-                            <span className="capitalize">{invoice.status}</span>
+                            <span>{invoice.status.charAt(0).toUpperCase() + invoice.status.slice(1)}</span>
                           </Badge>
                         </span>
                       </div>

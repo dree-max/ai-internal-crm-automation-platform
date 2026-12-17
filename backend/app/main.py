@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, dashboard, documents, leads, proposals, users, workflows
+from app.api import auth, dashboard, documents, integrations, leads, proposals, users, workflows
 from app.config import settings
 from app.migrations import init_db
 from app.schemas import HealthOut
@@ -62,6 +62,7 @@ app.include_router(documents.router)
 app.include_router(proposals.router)
 app.include_router(workflows.router)
 app.include_router(dashboard.router)
+app.include_router(integrations.router)
 
 
 @app.get("/health", response_model=HealthOut)

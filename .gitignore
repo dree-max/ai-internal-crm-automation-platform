@@ -30,3 +30,14 @@ Thumbs.db
 .vscode/
 
 frontend/tsconfig.tsbuildinfo
+
+# Playwright / E2E artifacts
+frontend/.next-e2e/
+frontend/.e2e-tmp/
+frontend/test-results/
+frontend/playwright-report/
+backend/.e2e-test.db
+backend/.e2e-test.db-*
+backend/.e2e-uploads/
+
+frontend/.e2e-run*.log

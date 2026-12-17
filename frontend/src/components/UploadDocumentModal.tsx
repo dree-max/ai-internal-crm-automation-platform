@@ -55,6 +55,9 @@ export default function UploadDocumentModal({ leads, initialLeadId, onClose, onU
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Upload document to a lead"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

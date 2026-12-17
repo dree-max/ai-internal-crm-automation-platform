@@ -59,6 +59,8 @@ function SidebarItem({
   return (
     <button
       onClick={onClick}
+      aria-label={label}
+      aria-current={active ? "page" : undefined}
       className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
         active
           ? "bg-white/[0.08] text-white shadow-sm"
@@ -132,6 +134,14 @@ export default function HomePage() {
       setError(err instanceof ApiError ? err.message : "Could not reach the API.");
     }
   }, [logout]);
+
+  const handleSessionError = useCallback(
+    () => logout("Your session expired. Please sign in again."),
+    [logout],
+  );
+  const handleLeadChanged = useCallback(() => {
+    void refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
     async function bootstrap() {
@@ -377,6 +387,7 @@ export default function HomePage() {
               <button
                 onClick={() => logout()}
                 title="Sign out"
+                aria-label="Sign out"
                 className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-white/[0.06] hover:text-rose-300"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -456,6 +467,8 @@ export default function HomePage() {
                 <div className="relative">
                   <button
                     onClick={() => setMenuOpen((open) => !open)}
+                    aria-label="Account menu"
+                    aria-expanded={menuOpen}
                     className="flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-xs text-zinc-200 transition hover:bg-white/[0.07]"
                   >
                     <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-500/20 text-[10px] font-semibold text-indigo-300">
@@ -627,8 +640,8 @@ export default function HomePage() {
           lead={selectedLead}
           user={user}
           onClose={() => setSelectedLeadId(null)}
-          onLeadChanged={() => void refreshAll()}
-          onSessionError={() => logout("Your session expired. Please sign in again.")}
+          onLeadChanged={handleLeadChanged}
+          onSessionError={handleSessionError}
         />
       )}
 
@@ -665,7 +678,7 @@ export default function HomePage() {
             setShowAdmin(false);
             void refreshAll();
           }}
-          onSessionError={() => logout("Your session expired. Please sign in again.")}
+          onSessionError={handleSessionError}
         />
       )}
     </div>

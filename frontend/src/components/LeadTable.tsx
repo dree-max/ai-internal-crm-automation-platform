@@ -127,6 +127,8 @@ export default function LeadTable({ leads, onSelect }: Props) {
                   <tr
                     key={lead.id}
                     tabIndex={0}
+                    data-testid={`lead-row-${lead.id}`}
+                    data-company={lead.company_name}
                     onClick={() => onSelect(lead)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") onSelect(lead);

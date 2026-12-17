@@ -34,6 +34,7 @@ export default function Board({ leads, onSelect, onMove }: Props) {
         return (
           <div
             key={stage.key}
+            data-testid={`stage-${stage.key}`}
             onDragOver={(event) => {
               event.preventDefault();
               setOverStage(stage.key);
@@ -73,6 +74,8 @@ export default function Board({ leads, onSelect, onMove }: Props) {
                     setOverStage(null);
                   }}
                   onClick={() => onSelect(lead)}
+                  data-testid={`lead-card-${lead.id}`}
+                  data-company={lead.company_name}
                   className={`group cursor-grab rounded-xl border border-white/[0.07] bg-[#111116] p-3 shadow-sm transition-all hover:-translate-y-px hover:border-indigo-400/40 hover:bg-[#14141b] hover:shadow-lg hover:shadow-black/30 active:cursor-grabbing ${
                     draggingId === lead.id ? "opacity-40" : ""
                   }`}

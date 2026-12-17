@@ -162,6 +162,24 @@ export interface DispatchResult {
   items: Array<{ follow_up_id: number; lead_id: number; status: string; detail: string }>;
 }
 
+export interface EmailDeliveryStatus {
+  mode: "smtp" | "webhook" | "simulated";
+  configured: boolean;
+  host: string;
+  port: number;
+  username: string;
+  from_email: string;
+  use_tls: boolean;
+  webhook_configured: boolean;
+}
+
+export interface EmailTestResult {
+  to: string;
+  delivered: boolean;
+  mode: string;
+  error: string;
+}
+
 export interface DashboardStats {
   total_leads: number;
   pipeline_value: number;
@@ -290,4 +308,7 @@ export const api = {
   dueFollowUps: () => request<{ due: number; scheduled: number }>("/api/workflows/dispatch/due"),
   dispatchFollowUps: (limit = 50) =>
     request<DispatchResult>("/api/workflows/dispatch", json({ limit })),
+
+  getEmailStatus: () => request<EmailDeliveryStatus>("/api/integrations/email"),
+  sendTestEmail: (to: string) => request<EmailTestResult>("/api/integrations/email/test", json({ to })),
 };

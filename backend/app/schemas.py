@@ -273,6 +273,29 @@ class DashboardStats(BaseModel):
     stage_counts: dict[str, int]
 
 
+# ---------------------------------------------------------------- integrations
+class EmailDeliveryStatusOut(BaseModel):
+    mode: Literal["smtp", "webhook", "simulated"]
+    configured: bool
+    host: str = ""
+    port: int = 0
+    username: str = ""
+    from_email: str = ""
+    use_tls: bool = True
+    webhook_configured: bool = False
+
+
+class EmailTestRequest(BaseModel):
+    to: EmailStr
+
+
+class EmailTestResult(BaseModel):
+    to: str
+    delivered: bool
+    mode: str
+    error: str = ""
+
+
 # ---------------------------------------------------------------- health
 class HealthOut(BaseModel):
     status: Literal["ok"]

@@ -125,6 +125,9 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
               {(["login", "register"] as const).map((value) => (
                 <button
                   key={value}
+                  type="button"
+                  data-testid={`auth-mode-${value}`}
+                  aria-pressed={mode === value}
                   onClick={() => {
                     setMode(value);
                     setError(null);

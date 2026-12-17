@@ -1,0 +1,7 @@
+Request for proposal: Client intake automation
+
+Goal: Automate our manual client intake and proposal process.
+Deliverable: Build a Kanban CRM board with email integration and automated follow-ups.
+Timeline: 6 weeks target launch.
+Budget: $20,000 approved.
+Security: SSO required and audit logging for every stage change.

@@ -233,6 +233,33 @@ document upload/extraction, proposal approval gating, editing/versioning,
 sending, sequence creation, dispatch, reply handling, win/invoice, workflow
 audit and dashboard totals.
 
+### Browser E2E tests (Playwright)
+
+The Playwright suite clicks through the whole app against an **isolated**
+stack: it deletes/recreates its own SQLite database, starts the API on port
+8010, starts a local SMTP sink (so real SMTP delivery is verified without
+external credentials), builds the frontend into `.next-e2e`, serves it on port
+3100 and runs the tests. Your dev/prod instance and real data are never
+touched.
+
+```powershell
+cd frontend
+node node_modules/playwright/cli.js install chromium   # once, downloads the browser
+node e2e/run.mjs                                        # or: npm.cmd run test:e2e
+node e2e/run.mjs --no-build                             # reuse the last .next-e2e build
+node e2e/run.mjs 03-leads                               # run one spec file
+```
+
+Specs live in `frontend/e2e/` and cover: first-admin bootstrap via the UI,
+sign in/out and error states, dashboard KPIs, sidebar and account menu, Board
+↔ List toggle persistence, search empty states, lead creation, notes, stage
+changes (drawer select, card select, drag-and-drop), list sorting/filters,
+document upload/processing/reprocess/delete, proposal generate/edit/approve/
+send via real SMTP, follow-ups and reply handling, Won → invoice, admin panel
+(team invite/role/deactivate, email status + test email, workflow runs,
+dispatcher) and the mobile 390px layout. Logs from the last run are kept in
+`frontend/.e2e-tmp/`.
+
 ## Production notes
 
 SQLite is for local development only. For real use, run PostgreSQL.
@@ -270,9 +297,17 @@ cd backend
   Generate one: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
   Changing the secret invalidates existing tokens (users sign in again).
 - Real email: set `SMTP_HOST`, `SMTP_PORT` (587 STARTTLS or 465 implicit
-  TLS), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`. Without SMTP,
-  `EMAIL_WEBHOOK_URL` is used if set, otherwise sends are simulated and
-  nobody actually receives mail.
+  TLS), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` in `backend/.env`
+  and restart the API. Without SMTP, `EMAIL_WEBHOOK_URL` is used if set,
+  otherwise sends are simulated and nobody actually receives mail.
+  Provider examples (Gmail App Password, Resend, Brevo, Mailtrap) are in
+  `backend/.env` (locally) and `.env.example`. Verify from the app:
+  **Account menu → Admin & automation → Email delivery** shows the active mode
+  (SMTP / Webhook / Simulated) without exposing secrets and has a
+  **Send test email** button (`GET /api/integrations/email`,
+  `POST /api/integrations/email/test`, admin-only). Proposal sends and
+  follow-up dispatch use the same transport, so a successful test means real
+  email is live.
 - Serve the frontend and API over HTTPS; restrict `CORS_ORIGINS`.
   `NEXT_PUBLIC_API_URL` is a build-time frontend setting (Docker build arg).
 - Run one dispatcher worker, or replace the in-process scheduler with a queue.
