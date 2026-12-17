@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AI Internal CRM & Automation Platform",
-  description: "Kanban pipeline, AI document processing, proposal generation, and automated follow-ups.",
+  title: "AI CRM · Automation workspace",
+  description:
+    "Pipeline, AI document processing, proposal drafting and follow-up automation in one workspace.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
