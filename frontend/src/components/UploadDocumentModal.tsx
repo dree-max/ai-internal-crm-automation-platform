@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { FileUp, Loader2, Upload, X } from "lucide-react";
 import { ApiError, type Lead } from "@/lib/api";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 
 interface Props {
   leads: Lead[];
@@ -25,14 +26,7 @@ export default function UploadDocumentModal({ leads, initialLeadId, onClose, onU
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialogRef = useFocusTrap<HTMLFormElement>(true, onClose);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -63,6 +57,8 @@ export default function UploadDocumentModal({ leads, initialLeadId, onClose, onU
       }}
     >
       <form
+        ref={dialogRef}
+        tabIndex={-1}
         onSubmit={submit}
         className="animate-scale-in my-6 w-full max-w-md space-y-4 rounded-2xl border border-white/[0.08] bg-[#0f0f15] p-6 shadow-2xl shadow-black/60"
       >

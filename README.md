@@ -29,7 +29,11 @@ endpoints without changing code or data.
   dispatcher run, and recent workflow runs with durations and failures.
 - **Auditability** — every workflow execution is stored in `workflow_runs`;
   every send, extraction, generation, stage change and reply is on the lead
-  timeline.
+  timeline. Timeline actors come from the session, never from client input.
+- **Security hardening** — brute-force throttling on sign-in, token revocation
+  on password change/reset, password policy, security headers + CSP, strict
+  CORS, JSON body caps, upload content sniffing, and admin-only destructive
+  actions. See [Security](#security) and [SECURITY.md](./SECURITY.md).
 
 ## Architecture
 
@@ -81,8 +85,11 @@ npm.cmd install
 npm.cmd run dev
 ```
 
-If the API is not on `http://localhost:8000`, create `frontend/.env.local` with
-`NEXT_PUBLIC_API_URL=http://localhost:<port>` before starting Next.js.
+The browser talks to the Next.js origin and Next proxies `/api/*` and `/health`
+to `http://localhost:8000` (same-origin, so no CORS and no exposed API host).
+Point the proxy elsewhere with `API_PROXY_TARGET=http://localhost:<port>`, or
+set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` when the API must be called
+cross-origin from the browser.
 
 Open `http://localhost:3000`.
 
@@ -106,6 +113,15 @@ Copy `.env.example` to `backend/.env` and adjust as needed.
 | `ENVIRONMENT` | `development` | `production` refuses startup unless `JWT_SECRET` is strong (≥32 chars, not the dev default). |
 | `JWT_SECRET` | dev value | Signs bearer tokens. **Must be changed in production.** |
 | `ACCESS_TOKEN_TTL_MINUTES` | `720` | Token lifetime (12 hours). |
+| `PASSWORD_MIN_LENGTH` | `8` | Minimum password length (≥ 8) on register, reset and change. |
+| `LOGIN_MAX_ATTEMPTS` | `8` | Failed sign-ins per account per window before a `429` with `Retry-After`. |
+| `LOGIN_MAX_ATTEMPTS_PER_IP` | `40` | Failed sign-ins per source IP per window. |
+| `LOGIN_ATTEMPT_WINDOW_SECONDS` | `900` | Sliding window for both counters. |
+| `TRUST_FORWARDED_FOR` | `false` | Honour `X-Forwarded-For` for throttling; enable only behind your own proxy. |
+| `ENABLE_DOCS` | unset | `/docs` is on outside production, off in production; set `true` to override. |
+| `SECURITY_HEADERS_ENABLED` | `true` | CSP, `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`, HSTS in production. |
+| `HSTS_SECONDS` | `31536000` | `Strict-Transport-Security` max-age (production only). |
+| `MAX_JSON_REQUEST_BYTES` | `2097152` | Rejects oversized JSON bodies before they are parsed. |
 | `AI_PROVIDER` | `local` | `local`, `openai`, or `anthropic`. |
 | `OPENAI_API_KEY` | empty | Enables the OpenAI provider when set. |
 | `ANTHROPIC_API_KEY` | empty | Enables the Anthropic provider when set. |
@@ -212,7 +228,9 @@ cd backend
 
 Current suite: auth, users, leads, documents, proposals, follow-ups, invoices,
 workflow engine/handlers, scheduler, migrations (fresh + legacy adoption),
-services/LLM fallbacks, integrations and dashboard.
+services/LLM fallbacks, integrations, dashboard, and a dedicated
+`tests/test_security_hardening.py` covering headers, throttling, token
+revocation, password policy, upload sniffing and admin-only actions.
 
 For a live end-to-end check against a running server:
 
@@ -292,10 +310,58 @@ cd backend
 
 ### Security and email
 
+#### Sign-in and sessions
+
+- Passwords use PBKDF2-HMAC-SHA256 at 260,000 iterations with a per-password
+  salt. Login always performs a hash comparison (even for unknown emails) so
+  response timing does not reveal whether an account exists.
+- Failed sign-ins are throttled per account (`LOGIN_MAX_ATTEMPTS`) and per
+  source IP (`LOGIN_MAX_ATTEMPTS_PER_IP`) over a sliding window; over the limit
+  the API returns `429` with `Retry-After`. `X-Forwarded-For` is ignored unless
+  `TRUST_FORWARDED_FOR=true`.
+- Tokens carry a token-version claim. Changing a password, an admin resetting
+  one, or deactivating an account bumps the version and immediately invalidates
+  every token issued earlier. Changing your own password returns a fresh token
+  so the current session keeps working.
+- Password policy (`PASSWORD_MIN_LENGTH`, default 8) also refuses common
+  passwords, single-character repeats, and passwords containing your name or
+  email address.
 - With `ENVIRONMENT=production` the app **refuses to start** unless
   `JWT_SECRET` is at least 32 characters and not the known dev default.
   Generate one: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
   Changing the secret invalidates existing tokens (users sign in again).
+- Interactive API docs are served outside production and hidden in production
+  (`ENABLE_DOCS=true` overrides).
+
+#### Transport and request hardening
+
+- Every API response carries `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+  `Permissions-Policy`, `Cross-Origin-Opener-Policy`, a restrictive
+  `Content-Security-Policy`, `Cache-Control: no-store` and an `X-Request-ID`
+  that is echoed in logs and error bodies.
+- CORS only allows the exact `CORS_ORIGINS` list with explicit methods and
+  headers; `*` is refused in production and disables credentials elsewhere.
+- JSON bodies larger than `MAX_JSON_REQUEST_BYTES` are rejected with `413`.
+- Unhandled errors return a generic message plus the request id — never a stack
+  trace.
+- The frontend sends its own CSP and hardening headers (`next.config.ts`),
+  hides `X-Powered-By`, marks the workspace `noindex`, and proxies the API
+  same-origin by default.
+
+#### Authorization and data integrity
+
+- Deleting a lead cascades to documents, proposals, invoices and follow-ups, so
+  it is **admin only**. Members keep full day-to-day access.
+- Lead owners must be active teammates; the API returns `422` for anything else.
+- Timeline activity actors and email sends are attributed to the authenticated
+  user; a client cannot forge an audit entry.
+- Uploads are validated by suffix **and** content: a `.pdf` must contain a PDF
+  header, and text formats must not contain binary data.
+- The workspace must always keep one active admin: demoting or deactivating the
+  last admin is refused.
+- Containers run as unprivileged users, and docker-compose no longer publishes
+  PostgreSQL to the host by default.
 - Real email: set `SMTP_HOST`, `SMTP_PORT` (587 STARTTLS or 465 implicit
   TLS), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` in `backend/.env`
   and restart the API. Without SMTP, `EMAIL_WEBHOOK_URL` is used if set,

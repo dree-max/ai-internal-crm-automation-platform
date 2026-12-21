@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Loader2, UserPlus, X } from "lucide-react";
 import { ApiError, type Lead } from "@/lib/api";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 
 interface Props {
   onClose: () => void;
@@ -25,14 +26,7 @@ export default function NewLeadModal({ onClose, onCreate }: Props) {
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialogRef = useFocusTrap<HTMLFormElement>(true, onClose);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -65,6 +59,8 @@ export default function NewLeadModal({ onClose, onCreate }: Props) {
       }}
     >
       <form
+        ref={dialogRef}
+        tabIndex={-1}
         onSubmit={submit}
         className="animate-scale-in my-6 w-full max-w-lg space-y-4 rounded-2xl border border-white/[0.08] bg-[#0f0f15] p-6 shadow-2xl shadow-black/60"
       >
@@ -95,7 +91,7 @@ export default function NewLeadModal({ onClose, onCreate }: Props) {
             <span className={labelClass}>Company name</span>
             <input
               required
-              autoFocus
+              data-autofocus
               type="text"
               placeholder="Acme Corp"
               value={form.company_name}

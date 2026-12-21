@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { FileText, Loader2, Lock, Mail, ShieldCheck, Sparkles, User, Zap } from "lucide-react";
+import { Eye, EyeOff, FileText, Loader2, Lock, Mail, ShieldCheck, Sparkles, User, Zap } from "lucide-react";
 import { ApiError, api, setToken, type User as ApiUser } from "@/lib/api";
 
 interface Props {
@@ -34,6 +34,8 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -52,6 +54,21 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
       setBusy(false);
     }
   }
+
+  // Lightweight, local-only strength hint. The authoritative policy check runs
+  // on the server, so this never blocks a submit on its own.
+  const strength = (() => {
+    if (!password) return { score: 0, label: "" };
+    let score = 0;
+    if (password.length >= 8) score += 1;
+    if (password.length >= 12) score += 1;
+    if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+    if (/\d/.test(password)) score += 1;
+    if (/[^A-Za-z0-9]/.test(password)) score += 1;
+    if (score <= 1) return { score: 1, label: "Too weak" };
+    if (score <= 3) return { score: 2, label: "Getting better" };
+    return { score: 3, label: "Strong" };
+  })();
 
   const fieldWrap =
     "flex items-center gap-2.5 rounded-xl border border-white/[0.1] bg-white/[0.03] px-3.5 transition focus-within:border-indigo-400/70 focus-within:bg-white/[0.05]";
@@ -131,6 +148,9 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
                   onClick={() => {
                     setMode(value);
                     setError(null);
+                    setPassword("");
+                    setShowPassword(false);
+                    setCapsLock(false);
                   }}
                   className={`rounded-lg py-2 font-medium transition ${
                     mode === value
@@ -153,6 +173,7 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
+                      autoComplete="name"
                       className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-zinc-600"
                       placeholder="Jane Doe"
                     />
@@ -167,6 +188,10 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
                   <input
                     required
                     type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-zinc-600"
@@ -175,24 +200,79 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
                 </div>
               </label>
 
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium text-zinc-400">Password</span>
+              <div className="block">
+                <label
+                  htmlFor="auth-password"
+                  className="mb-1.5 block text-xs font-medium text-zinc-400"
+                >
+                  Password
+                </label>
                 <div className={fieldWrap}>
-                  <Lock className="h-3.5 w-3.5 text-zinc-500" />
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                   <input
+                    id="auth-password"
                     required
-                    type="password"
+                    type={showPassword ? "text" : "password"}
                     minLength={8}
+                    maxLength={200}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    onKeyUp={(e) => setCapsLock(e.getModifierState?.("CapsLock") ?? false)}
+                    onBlur={() => setCapsLock(false)}
+                    autoComplete={mode === "login" ? "current-password" : "new-password"}
+                    autoCapitalize="none"
+                    spellCheck={false}
                     className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-zinc-600"
                     placeholder="At least 8 characters"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((current) => !current)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    className="-mr-1 shrink-0 rounded-md p-1 text-zinc-500 transition hover:bg-white/[0.06] hover:text-zinc-200"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
                 </div>
-              </label>
+                {capsLock && (
+                  <p className="mt-1.5 text-[11px] text-amber-300" role="status">
+                    Caps Lock is on.
+                  </p>
+                )}
+                {mode === "register" && password.length > 0 && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <div className="flex flex-1 gap-1" aria-hidden="true">
+                      {[1, 2, 3].map((step) => (
+                        <span
+                          key={step}
+                          className={`h-1 flex-1 rounded-full transition ${
+                            strength.score >= step
+                              ? step === 1
+                                ? "bg-rose-400"
+                                : step === 2
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-400"
+                              : "bg-white/[0.08]"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-[10px] text-zinc-500">{strength.label}</span>
+                  </div>
+                )}
+                {mode === "register" && (
+                  <p className="mt-1.5 text-[11px] text-zinc-600">
+                    Use 8+ characters and avoid your name, email or a common password.
+                  </p>
+                )}
+              </div>
 
               {error && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+                >
                   {error}
                 </div>
               )}

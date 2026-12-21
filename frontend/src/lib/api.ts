@@ -1,5 +1,13 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+/**
+ * Default to a same-origin, relative base. Next.js proxies `/api/*` to the
+ * backend (see next.config.ts), so the browser never needs to reach the API
+ * host directly and no CORS preflight is involved. Set NEXT_PUBLIC_API_URL
+ * only when the API lives on a different public origin.
+ */
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 const TOKEN_KEY = "crm_access_token";
+const REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 export class ApiError extends Error {
   status: number;
@@ -25,6 +33,40 @@ export function setToken(value: string | null) {
   if (typeof window === "undefined") return;
   if (value) window.localStorage.setItem(TOKEN_KEY, value);
   else window.localStorage.removeItem(TOKEN_KEY);
+}
+
+function decodeTokenPayload(value: string): Record<string, unknown> | null {
+  try {
+    const segment = value.split(".")[0];
+    const padded = segment.replace(/-/g, "+").replace(/_/g, "/");
+    const json = decodeURIComponent(
+      atob(padded + "=".repeat((4 - (padded.length % 4)) % 4))
+        .split("")
+        .map((character) => `%${character.charCodeAt(0).toString(16).padStart(2, "0")}`)
+        .join(""),
+    );
+    const parsed = JSON.parse(json);
+    return typeof parsed === "object" && parsed !== null ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Unix epoch (ms) at which the stored token expires, or null when unknown. */
+export function getTokenExpiry(): number | null {
+  const current = getToken();
+  if (!current) return null;
+  const payload = decodeTokenPayload(current);
+  const exp = payload?.exp;
+  return typeof exp === "number" ? exp * 1000 : null;
+}
+
+/** Broadcast when the API rejects a request as unauthenticated (401). */
+export const UNAUTHORIZED_EVENT = "crm:unauthorized";
+
+function announceUnauthorized() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
 }
 
 // ------------------------------------------------------------------ types
@@ -205,14 +247,25 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
+  const timeout = init.body instanceof FormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  } catch {
-    throw new ApiError(0, "Cannot reach the API at " + API_BASE);
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      signal: init.signal ?? AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiError(0, "The API took too long to respond. Please try again.");
+    }
+    throw new ApiError(0, "Cannot reach the API. Check that the backend is running.");
   }
 
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/api/auth/login")) {
+      announceUnauthorized();
+    }
     let detail = `Request failed (${res.status})`;
     try {
       const body = await res.json();
@@ -241,8 +294,12 @@ export const api = {
   login: (email: string, password: string) =>
     request<TokenResponse>("/api/auth/login", json({ email, password })),
   me: () => request<User>("/api/auth/me"),
+  /** Rotates the password, revokes other sessions and returns a fresh token. */
   changePassword: (current_password: string, new_password: string) =>
-    request<User>("/api/auth/change-password", json({ current_password, new_password })),
+    request<TokenResponse>(
+      "/api/auth/change-password",
+      json({ current_password, new_password }),
+    ),
 
   listUsers: () => request<User[]>("/api/users"),
   updateUser: (id: number, data: Partial<Pick<User, "name" | "role" | "is_active">> & { password?: string }) =>

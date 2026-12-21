@@ -41,3 +41,8 @@ backend/.e2e-test.db-*
 backend/.e2e-uploads/
 
 frontend/.e2e-run*.log
+
+# Local preview stack artifacts
+backend/_preview.db
+backend/_preview.db-*
+backend/_preview_uploads/

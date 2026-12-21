@@ -3,11 +3,13 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api import auth, dashboard, documents, integrations, leads, proposals, users, workflows
 from app.config import settings
+from app.middleware import SecurityMiddleware
 from app.migrations import init_db
 from app.schemas import HealthOut
 from app.workflows.handlers import register_workflows
@@ -25,6 +27,11 @@ async def lifespan(_: FastAPI):
 
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
     register_workflows()
+
+    if settings.is_production and not settings.docs_enabled:
+        logger.info("API docs are disabled (ENVIRONMENT=production).")
+    if not settings.is_production and settings.jwt_secret == "dev-insecure-secret-change-me":
+        logger.warning("Running with the development JWT secret — do not expose this instance.")
 
     stop_event: asyncio.Event | None = None
     task: asyncio.Task | None = None
@@ -44,16 +51,27 @@ async def lifespan(_: FastAPI):
                 task.cancel()
 
 
-app = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan)
+app = FastAPI(
+    title=settings.app_name,
+    version="0.3.0",
+    lifespan=lifespan,
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
+)
 
-origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
+# CORS is registered first so the security middleware wraps it and headers are
+# present on preflight and error responses too.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins or ["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=settings.cors_allow_credentials,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
+    max_age=600,
 )
+app.add_middleware(SecurityMiddleware)
 
 app.include_router(auth.router)
 app.include_router(users.router)
@@ -63,6 +81,18 @@ app.include_router(proposals.router)
 app.include_router(workflows.router)
 app.include_router(dashboard.router)
 app.include_router(integrations.router)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Never leak stack traces or internals to the client."""
+    request_id = getattr(request.state, "request_id", "")
+    logger.exception("Unhandled error on %s %s (request_id=%s)", request.method, request.url.path, request_id)
+    return JSONResponse(
+        {"detail": "Internal server error.", "request_id": request_id},
+        status_code=500,
+        headers={"X-Request-ID": request_id},
+    )
 
 
 @app.get("/health", response_model=HealthOut)

@@ -116,3 +116,85 @@ select:focus-visible {
   background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
   background-size: 22px 22px;
 }
+
+/* Toast stack enters from the edge without shifting layout */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast-in {
+  animation: toast-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Loading placeholder used while the first dashboard payload arrives */
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 0.5rem;
+}
+.skeleton::after {
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0,
+    rgba(255, 255, 255, 0.05) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: shimmer 1.6s infinite;
+  content: "";
+}
+
+/* Keyboard users get an unmistakable ring, including inside dark inputs */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  border-color: rgba(129, 140, 248, 0.7);
+}
+
+/* Respect the OS "reduce motion" setting for every animation we ship */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-toast-in,
+  .animate-scale-in,
+  .animate-slide-in-right,
+  .animate-rise,
+  .animate-fade-in {
+    animation: none !important;
+  }
+  .skeleton::after {
+    display: none;
+  }
+}
+
+/* Improve legibility for users who ask for more contrast */
+@media (prefers-contrast: more) {
+  :root {
+    --line: rgba(255, 255, 255, 0.22);
+  }
+  body {
+    color: #fff;
+  }
+}
