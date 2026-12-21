@@ -17,6 +17,8 @@ from app.schemas import (
 )
 from app.security import (
     PasswordPolicyError,
+    _cookie_kwargs,
+    _set_cookie,
     clear_session_cookies,
     create_access_token,
     dummy_password_hash,
@@ -211,7 +213,7 @@ def login(
     """
     user = _authenticate(payload, request, db)
     token = _issue_token(user)
-    set_session_cookies(response, token, ttl_seconds=_ttl_seconds())
+    set_session_cookies(response, token, ttl_seconds=_ttl_seconds(), request=request)
     return TokenResponse(
         access_token=token if settings.allow_bearer_tokens else None,
         expires_in=_ttl_seconds(),
@@ -225,18 +227,19 @@ def create_session(
 ) -> SessionResponse:
     """Cookie-only sign-in for the browser UI."""
     user = _authenticate(payload, request, db)
-    set_session_cookies(response, _issue_token(user), ttl_seconds=_ttl_seconds())
+    set_session_cookies(response, _issue_token(user), ttl_seconds=_ttl_seconds(), request=request)
     return SessionResponse(user=UserOut.model_validate(user), expires_in=_ttl_seconds())
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(response: Response) -> None:
+def logout(request: Request, response: Response) -> None:
     """Clear the browser session cookies."""
-    clear_session_cookies(response)
+    clear_session_cookies(response, request)
 
 
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 def logout_all(
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -245,7 +248,7 @@ def logout_all(
     user.token_version = int(user.token_version or 0) + 1
     db.add(user)
     db.commit()
-    clear_session_cookies(response)
+    clear_session_cookies(response, request)
     logger.info("auth.logout_all email=%s token_version=%s", user.email, user.token_version)
 
 
@@ -257,14 +260,13 @@ def issue_csrf_token(
 ) -> dict[str, str]:
     """Ensure the readable CSRF cookie exists for the current session."""
     token = request.cookies.get(settings.csrf_cookie_name) or new_csrf_token()
-    response.set_cookie(
+    _set_cookie(
+        response,
         settings.csrf_cookie_name,
         token,
         max_age=_ttl_seconds(),
-        path="/",
         httponly=False,
-        samesite=settings.auth_cookie_samesite,  # type: ignore[arg-type]
-        secure=settings.cookie_secure,
+        attrs=_cookie_kwargs(_ttl_seconds(), request),
     )
     return {"csrf_token": token}
 
@@ -277,6 +279,7 @@ def me(user: User = Depends(get_current_user)) -> User:
 @router.post("/change-password", response_model=TokenResponse)
 def change_password(
     payload: PasswordChange,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -300,7 +303,7 @@ def change_password(
 
     logger.info("auth.password.changed email=%s token_version=%s", user.email, user.token_version)
     token = _issue_token(user)
-    set_session_cookies(response, token, ttl_seconds=_ttl_seconds())
+    set_session_cookies(response, token, ttl_seconds=_ttl_seconds(), request=request)
     return TokenResponse(
         access_token=token if settings.allow_bearer_tokens else None,
         expires_in=_ttl_seconds(),

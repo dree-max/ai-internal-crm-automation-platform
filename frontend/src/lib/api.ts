@@ -64,6 +64,22 @@ export function setSessionExpiry(expiresInSeconds: number) {
   window.localStorage.setItem(SESSION_EXPIRY_KEY, String(Date.now() + expiresInSeconds * 1000));
 }
 
+/**
+ * True when the app runs inside an iframe (preview pane, portal embed).
+ *
+ * Browsers refuse to store SameSite=Strict cookies for a framed third-party
+ * document, so the API needs to know and switch to partitioned cookies.
+ */
+export function isEmbedded(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    // Cross-origin parent: touching window.top throws, which itself proves embedding.
+    return true;
+  }
+}
+
 export function clearSessionHint() {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(SESSION_EXPIRY_KEY);
@@ -319,6 +335,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+  // Tells the API to issue partitioned cookies when we are framed cross-site.
+  if (AUTH_MODE === "cookie" && isEmbedded()) headers.set("X-Embed-Frame", "1");
 
   const timeout = init.body instanceof FormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
   let res: Response;

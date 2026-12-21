@@ -180,3 +180,68 @@ def test_samesite_none_requires_secure_cookies():
 
     forced = Settings(auth_cookie_samesite="none", auth_cookie_secure=True)
     assert forced.cookie_secure is True
+
+
+
+# --------------------------------------------------- embedded (iframe) contexts
+def _session_login(client, admin, headers: dict[str, str] | None = None):
+    client.cookies.clear()
+    return client.post(
+        "/api/auth/session",
+        json={"email": admin["email"], "password": admin["password"]},
+        headers=headers or {},
+    )
+
+
+def _cookie_header(response) -> str:
+    return "; ".join(response.headers.get_list("set-cookie"))
+
+
+def test_embedded_request_uses_partitioned_samesite_none(client, admin):
+    """A preview pane embeds the CRM cross-site; Chrome drops SameSite=Strict there."""
+    response = _session_login(client, admin, {"Sec-Fetch-Dest": "iframe"})
+    assert response.status_code == 200
+
+    cookies = _cookie_header(response).lower()
+    assert "samesite=none" in cookies
+    assert "partitioned" in cookies
+    assert "secure" in cookies
+
+
+def test_top_level_request_keeps_strict_cookies(client, admin):
+    response = _session_login(client, admin, {"Sec-Fetch-Dest": "document"})
+    assert response.status_code == 200
+
+    cookies = _cookie_header(response).lower()
+    assert "samesite=strict" in cookies
+    assert "partitioned" not in cookies
+
+
+def test_cross_site_referer_is_treated_as_embedded(client, admin):
+    response = _session_login(
+        client,
+        admin,
+        {"Referer": "https://preview.example.net/workspace", "Host": "crm.internal"},
+    )
+    assert response.status_code == 200
+    assert "samesite=none" in _cookie_header(response).lower()
+
+
+def test_logout_matches_partitioned_attributes(client, admin):
+    _session_login(client, admin, {"Sec-Fetch-Dest": "iframe"})
+    response = client.post("/api/auth/logout", headers={"Sec-Fetch-Dest": "iframe"})
+
+    assert response.status_code == 204
+    cookies = _cookie_header(response).lower()
+    assert "partitioned" in cookies
+    assert "samesite=none" in cookies
+
+
+def test_spa_embedded_hint_switches_to_partitioned_cookies(client, admin):
+    """API calls from a framed document look same-origin; the SPA has to tell us."""
+    response = _session_login(client, admin, {"X-Embed-Frame": "1"})
+    assert response.status_code == 200
+
+    cookies = _cookie_header(response).lower()
+    assert "samesite=none" in cookies
+    assert "partitioned" in cookies

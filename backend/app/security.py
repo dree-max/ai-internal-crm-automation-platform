@@ -18,7 +18,9 @@ import json
 import secrets
 import threading
 import time
+from http.cookies import SimpleCookie
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -258,35 +260,122 @@ def new_csrf_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _cookie_kwargs(max_age: int) -> dict[str, Any]:
+def request_is_embedded(request: Request | None) -> bool:
+    """True when the page is rendered in a frame belonging to another site.
+
+    A hosted preview pane or a partner portal embeds the CRM cross-site. Chrome
+    refuses to store ``SameSite=Strict``/``Lax`` cookies for such a document, so
+    the session would appear to expire the moment it is created.
+    """
+    if request is None:
+        return False
+
+    if request.headers.get("sec-fetch-dest", "").lower() in {"iframe", "frame", "embed", "object"}:
+        return True
+
+    # The SPA sets this when it detects it is framed. API calls from inside an
+    # iframe are same-origin, so the browser marks them "same-origin" even though
+    # the document is third-party; only the page knows it is embedded.
+    if request.headers.get("x-embed-frame", "") == "1":
+        return True
+
+    referer = request.headers.get("referer", "")
+    if not referer:
+        return False
+    try:
+        parsed = urlparse(referer)
+    except ValueError:
+        return False
+    host = request.headers.get("host", "")
+    return bool(parsed.netloc) and parsed.netloc != host
+
+
+def _cookie_kwargs(max_age: int, request: Request | None = None) -> dict[str, Any]:
+    samesite = settings.auth_cookie_samesite
+    secure = settings.cookie_secure
+    partitioned = False
+
+    if request_is_embedded(request):
+        # CHIPS: keep the session usable inside the embedder, but scope the
+        # cookie to that top-level site so it cannot be replayed elsewhere.
+        # Browsers require Secure alongside SameSite=None.
+        samesite = "none"
+        secure = True
+        partitioned = True
+
     return {
         "max_age": max_age,
         "path": "/",
-        "samesite": settings.auth_cookie_samesite,  # type: ignore[arg-type]
-        "secure": settings.cookie_secure,
+        "samesite": samesite,  # type: ignore[arg-type]
+        "secure": secure,
+        "partitioned": partitioned,
     }
 
 
+def _set_cookie(
+    response: Response,
+    name: str,
+    value: str,
+    *,
+    max_age: int,
+    httponly: bool,
+    attrs: dict[str, Any],
+) -> None:
+    """Write one ``Set-Cookie`` header.
+
+    Built by hand rather than via ``Response.set_cookie`` because the
+    ``Partitioned`` (CHIPS) attribute is only expressible on Python 3.14+, and
+    embedded previews need it on every supported runtime.
+    """
+    cookie = SimpleCookie()
+    cookie[name] = value
+    morsel = cookie[name]
+    morsel["path"] = "/"
+    morsel["max-age"] = str(max_age)
+    morsel["samesite"] = attrs["samesite"]
+    if attrs["secure"]:
+        morsel["secure"] = True
+    if httponly:
+        morsel["httponly"] = True
+    if max_age <= 0:
+        morsel["expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
+
+    header = morsel.OutputString()
+    if attrs.get("partitioned"):
+        header += "; Partitioned"
+    response.headers.append("set-cookie", header)
+
+
 def set_session_cookies(
-    response: Response, token: str, *, ttl_seconds: int, csrf_token: str | None = None
+    response: Response,
+    token: str,
+    *,
+    ttl_seconds: int,
+    csrf_token: str | None = None,
+    request: Request | None = None,
 ) -> str:
     """Attach the HttpOnly session cookie and the readable CSRF cookie."""
     csrf = csrf_token or new_csrf_token()
-    kwargs = _cookie_kwargs(ttl_seconds)
-    response.set_cookie(settings.auth_cookie_name, token, httponly=True, **kwargs)
+    attrs = _cookie_kwargs(ttl_seconds, request)
+    _set_cookie(
+        response, settings.auth_cookie_name, token, max_age=ttl_seconds, httponly=True, attrs=attrs
+    )
     # Deliberately readable by the SPA: it echoes this value in X-CSRF-Token.
-    response.set_cookie(settings.csrf_cookie_name, csrf, httponly=False, **kwargs)
+    _set_cookie(
+        response, settings.csrf_cookie_name, csrf, max_age=ttl_seconds, httponly=False, attrs=attrs
+    )
     return csrf
 
 
-def clear_session_cookies(response: Response) -> None:
+def clear_session_cookies(response: Response, request: Request | None = None) -> None:
+    """Expire both cookies, matching the attributes they were set with.
+
+    A mismatched SameSite/Partitioned value targets a different cookie jar entry,
+    which would leave the user signed in after "sign out".
+    """
+    attrs = _cookie_kwargs(0, request)
     for name in (settings.auth_cookie_name, settings.csrf_cookie_name):
-        response.delete_cookie(
-            name,
-            path="/",
-            samesite=settings.auth_cookie_samesite,  # type: ignore[arg-type]
-            secure=settings.cookie_secure,
-        )
+        _set_cookie(response, name, "", max_age=0, httponly=True, attrs=attrs)
 
 
 # ------------------------------------------------------- brute-force limiting

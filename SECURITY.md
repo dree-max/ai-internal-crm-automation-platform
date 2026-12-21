@@ -16,6 +16,19 @@ FRAME_ANCESTORS="'self' https://portal.example.com" npm run build
 When framing is allowed the CSP directive is authoritative and `X-Frame-Options`
 is dropped, since it cannot express a list.
 
+### Cookies inside a frame (CHIPS)
+
+A framed document on another site cannot store `SameSite=Strict` cookies — the
+browser discards them, so a preview pane would sign in and then 401 on the very
+next request. When a request is embedded (`Sec-Fetch-Dest: iframe`, a cross-site
+`Referer`, or the SPA's `X-Embed-Frame: 1` hint), the API issues
+`SameSite=None; Secure; Partitioned` cookies instead. Partitioning (CHIPS) scopes
+the session to the embedding site, so the relaxed SameSite does not widen the
+cookie's reach. CSRF protection still applies via double-submit, because
+`SameSite=None` alone is not a CSRF defence.
+
+Top-level visits keep `SameSite=Strict`.
+
 ## Threat model in one paragraph
 
 A small internal sales team uses the CRM. The assets worth protecting are client
