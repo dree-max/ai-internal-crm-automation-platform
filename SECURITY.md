@@ -4,6 +4,18 @@ This document describes what the platform enforces today, how to deploy it
 safely, and which risks are deliberately left to a follow-up. It is written for
 the people who operate the workspace, not just the people who read the code.
 
+## Embedding and clickjacking
+
+The UI ships `frame-ancestors 'none'` and `X-Frame-Options: DENY`, so it cannot be
+framed by anyone. Hosted previews and portal embeds opt in explicitly:
+
+```bash
+FRAME_ANCESTORS="'self' https://portal.example.com" npm run build
+```
+
+When framing is allowed the CSP directive is authoritative and `X-Frame-Options`
+is dropped, since it cannot express a list.
+
 ## Threat model in one paragraph
 
 A small internal sales team uses the CRM. The assets worth protecting are client
