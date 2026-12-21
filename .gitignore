@@ -46,3 +46,6 @@ frontend/.e2e-run*.log
 backend/_preview.db
 backend/_preview.db-*
 backend/_preview_uploads/
+backend/_seedtest.db
+backend/_seedtest.db-*
+backend/_seedtest_uploads/

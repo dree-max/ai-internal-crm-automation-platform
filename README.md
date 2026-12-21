@@ -93,6 +93,20 @@ cross-origin from the browser.
 
 Open `http://localhost:3000`.
 
+### Demo data (optional)
+
+Want the workspace populated before you click around? With the API running:
+
+```powershell
+cd backend
+.\.venv\Scripts\python scripts\seed_demo.py --url http://127.0.0.1:8000
+```
+
+It creates an admin (`demo@crm.example` / `demo-passphrase-2026`), a member
+(`maya@crm.example` / `kestrel-falls-42`), six leads across the pipeline, one
+processed client brief and a proposal draft. It is idempotent — existing
+companies and users are skipped — so it is safe to re-run.
+
 1. Choose **Create account** on first run — this account becomes admin.
 2. Create a lead, open it, upload a brief, generate a proposal.
 3. Review/edit it, **Approve**, then **Send**.
