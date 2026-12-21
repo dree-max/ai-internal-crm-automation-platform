@@ -96,6 +96,19 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     )
 
 
+@app.get("/", include_in_schema=False)
+def api_index() -> dict:
+    """Friendly landing payload: the API is a service, the UI lives on its own port."""
+    return {
+        "service": settings.app_name,
+        "version": app.version,
+        "docs": "/docs",
+        "health": "/health",
+        "web_app": "http://localhost:3000",
+        "hint": "Open the web app on port 3000; this port only serves the JSON API.",
+    }
+
+
 @app.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
     return HealthOut(status="ok")
