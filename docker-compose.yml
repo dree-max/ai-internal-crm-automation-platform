@@ -4,12 +4,15 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-crm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-please}
       POSTGRES_DB: ${POSTGRES_DB:-crm}
-    ports:
-      - "5432:5432"
+    # Not published to the host by default: the API reaches it over the
+    # compose network. Uncomment to connect with psql from your machine.
+    # ports:
+    #   - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -20,12 +23,15 @@ services:
 
   backend:
     build: ./backend
+    restart: unless-stopped
     environment:
       ENVIRONMENT: production
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crm}:${POSTGRES_PASSWORD:-change-me-please}@postgres:5432/${POSTGRES_DB:-crm}
       JWT_SECRET: ${JWT_SECRET:?set a strong JWT_SECRET (at least 32 chars) in your environment}
       AUTO_MIGRATE: "true"
       SCHEDULER_ENABLED: "true"
+      # Only enable when a reverse proxy you control sets X-Forwarded-For.
+      TRUST_FORWARDED_FOR: ${TRUST_FORWARDED_FOR:-false}
       # SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD / SMTP_FROM_EMAIL / SMTP_PORT:
       # pass through from your shell/.env if you want real email delivery.
       SMTP_HOST: ${SMTP_HOST:-}
@@ -34,6 +40,8 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
       SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      # The browser talks to the frontend origin; list it exactly.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
     ports:
       - "8000:8000"
     volumes:
@@ -49,6 +57,9 @@ services:
         # Build-time: the browser calls this URL, so it must be reachable
         # from the user's machine (localhost works for local compose use).
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        # Or serve the API through the Next server on the same origin.
+        API_PROXY_TARGET: ${API_PROXY_TARGET:-}
+    restart: unless-stopped
     ports:
       - "3000:3000"
     depends_on:

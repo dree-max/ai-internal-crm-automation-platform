@@ -45,6 +45,9 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(300), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default=UserRole.MEMBER.value)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Incremented on password change/reset and deactivation so previously
+    # issued bearer tokens stop working immediately.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     leads: Mapped[list["Lead"]] = relationship(back_populates="owner_user")

@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
+from app.security import login_limiter
 from app.workflows.handlers import register_workflows
 
 register_workflows()
@@ -28,7 +29,10 @@ def isolated_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "follow_up_max_attempts", 3)
     monkeypatch.setattr(settings, "max_upload_bytes", 1024 * 1024)
     monkeypatch.setattr(settings, "max_pdf_pages", 40)
+    # Failed-login counters are process-wide; each test starts from a clean slate.
+    login_limiter.clear()
     yield
+    login_limiter.clear()
 
 
 @pytest.fixture

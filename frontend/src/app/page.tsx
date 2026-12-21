@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -22,6 +22,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import AccountModal from "@/components/AccountModal";
 import AdminPanel from "@/components/AdminPanel";
 import Board from "@/components/Board";
 import LeadDrawer from "@/components/LeadDrawer";
@@ -29,11 +30,14 @@ import LeadTable from "@/components/LeadTable";
 import LoginScreen from "@/components/LoginScreen";
 import NewLeadModal from "@/components/NewLeadModal";
 import UploadDocumentModal from "@/components/UploadDocumentModal";
+import { useToast } from "@/components/Toast";
 import {
   ApiError,
+  UNAUTHORIZED_EVENT,
   api,
-  getToken,
-  setToken,
+  clearSessionHint,
+  getSessionExpiry,
+  hasSessionCredential,
   type DashboardStats,
   type Lead,
   type User,
@@ -88,11 +92,15 @@ export default function HomePage() {
   const [showNewLead, setShowNewLead] = useState(false);
   const [showUploadDocument, setShowUploadDocument] = useState(false);
   const [showAdmin, setShowAdmin] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dispatching, setDispatching] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [view, setView] = useState<ViewMode>("board");
+  const [initialLoading, setInitialLoading] = useState(true);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const toast = useToast();
 
   useEffect(() => {
     const stored = window.localStorage.getItem(VIEW_STORAGE_KEY);
@@ -105,12 +113,15 @@ export default function HomePage() {
   }, []);
 
   const logout = useCallback((message?: string) => {
-    setToken(null);
+    // Clear the cookie server-side as well as the in-memory UI state.
+    void api.logout().catch(() => undefined);
+    clearSessionHint();
     setUser(null);
     setLeads([]);
     setStats(null);
     setSelectedLeadId(null);
     setShowAdmin(false);
+    setShowAccount(false);
     setMenuOpen(false);
     setError(message ?? null);
   }, []);
@@ -132,6 +143,8 @@ export default function HomePage() {
         return;
       }
       setError(err instanceof ApiError ? err.message : "Could not reach the API.");
+    } finally {
+      setInitialLoading(false);
     }
   }, [logout]);
 
@@ -145,17 +158,18 @@ export default function HomePage() {
 
   useEffect(() => {
     async function bootstrap() {
-      if (!getToken()) {
+      if (!hasSessionCredential()) {
         setBooting(false);
         return;
       }
       try {
         const me = await api.me();
         setUser(me);
+        await api.ensureCsrfToken();
         await refreshAll();
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setToken(null);
+          clearSessionHint();
           setError("Your session expired. Please sign in again.");
         } else {
           setError("Could not reach the API. Is the backend running?");
@@ -166,6 +180,72 @@ export default function HomePage() {
     }
     void bootstrap();
   }, [refreshAll]);
+
+  // The API answers 401 for expired or revoked tokens; handle it once here so
+  // every request path ends in a clean sign-in instead of a broken screen.
+  useEffect(() => {
+    const onUnauthorized = () => logout("Your session expired. Please sign in again.");
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [logout]);
+
+  // Warn shortly before the token expires instead of failing mid-task.
+  useEffect(() => {
+    if (!user) return;
+    let warnedFor: number | null = null;
+    const check = () => {
+      const expiry = getSessionExpiry();
+      if (!expiry) return;
+      const remaining = expiry - Date.now();
+      if (remaining <= 0) {
+        logout("Your session expired. Please sign in again.");
+        return;
+      }
+      if (remaining <= 5 * 60_000 && warnedFor !== expiry) {
+        warnedFor = expiry;
+        const minutes = Math.max(1, Math.round(remaining / 60_000));
+        toast.info(
+          "Session ending soon",
+          `You will be signed out in about ${minutes} minute${minutes === 1 ? "" : "s"}. Save your work.`,
+        );
+      }
+    };
+    check();
+    const timer = window.setInterval(check, 30_000);
+    return () => window.clearInterval(timer);
+  }, [user, logout, toast]);
+
+  // Single-key shortcuts that stay out of the way while typing.
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const typing =
+        !!target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (typing) return;
+      if (showNewLead || showAdmin || showAccount || selectedLeadId !== null) return;
+
+      if (event.key === "/") {
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if (event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        setShowNewLead(true);
+      } else if (event.key === "?") {
+        event.preventDefault();
+        toast.info(
+          "Keyboard shortcuts",
+          "/ focus search · n new lead · Esc close panels · Tab cycles inside dialogs",
+        );
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showNewLead, showAdmin, showAccount, selectedLeadId, toast]);
 
   const selectedLead = useMemo(
     () => leads.find((lead) => lead.id === selectedLeadId) ?? null,
@@ -213,7 +293,7 @@ export default function HomePage() {
       setLeads((current) => current.map((lead) => (lead.id === updated.id ? updated : lead)));
       await refreshAll();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not move the lead.");
+      toast.error("Could not move the lead", err instanceof ApiError ? err.message : undefined);
     }
   }
 
@@ -222,13 +302,16 @@ export default function HomePage() {
     try {
       const result = await api.dispatchFollowUps();
       await refreshAll();
-      setError(
-        result.dispatched === 0
-          ? "No follow-ups are due right now."
-          : `Sent ${result.dispatched} follow-up(s) — ${result.retried} retrying, ${result.failed} failed.`,
-      );
+      const summary = `${result.retried} retrying · ${result.failed} failed · ${result.skipped} skipped`;
+      if (result.dispatched === 0) {
+        toast.info("No follow-ups were due", summary);
+      } else if (result.failed > 0) {
+        toast.error(`Sent ${result.dispatched} follow-up(s), ${result.failed} failed`, summary);
+      } else {
+        toast.success(`Sent ${result.dispatched} follow-up(s)`, summary);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Dispatch failed.");
+      toast.error("Dispatch failed", err instanceof ApiError ? err.message : undefined);
     } finally {
       setDispatching(false);
     }
@@ -421,10 +504,15 @@ export default function HomePage() {
                 <div className="flex w-36 items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 transition focus-within:border-indigo-400/60 sm:w-48">
                   <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                   <input
+                    ref={searchRef}
+                    type="search"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     placeholder="Search leads…"
-                    className="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-zinc-600"
+                    aria-label="Search leads"
+                    aria-keyshortcuts="/"
+                    spellCheck={false}
+                    className="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-zinc-600 [&::-webkit-search-cancel-button]:hidden"
                   />
                   {search && (
                     <button
@@ -459,6 +547,8 @@ export default function HomePage() {
 
                 <button
                   onClick={() => setShowNewLead(true)}
+                  aria-keyshortcuts="n"
+                  title="Create a new lead (n)"
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-lg shadow-indigo-950/30 transition hover:bg-indigo-500"
                 >
                   <Plus className="h-3.5 w-3.5" /> New lead
@@ -501,8 +591,17 @@ export default function HomePage() {
                           </button>
                         )}
                         <button
+                          onClick={() => {
+                            setShowAccount(true);
+                            setMenuOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 border-t border-white/[0.06] px-3.5 py-2.5 text-left text-xs text-zinc-300 transition hover:bg-white/[0.05]"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5 text-zinc-400" /> Account &amp; security
+                        </button>
+                        <button
                           onClick={() => logout()}
-                          className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs text-rose-300 transition hover:bg-white/[0.05]"
+                          className="flex w-full items-center gap-2 border-t border-white/[0.06] px-3.5 py-2.5 text-left text-xs text-rose-300 transition hover:bg-white/[0.05]"
                         >
                           <LogOut className="h-3.5 w-3.5" /> Sign out
                         </button>
@@ -514,19 +613,34 @@ export default function HomePage() {
             </div>
           </header>
 
-          <main className="flex-1 px-4 pb-12 pt-5 sm:px-6 lg:px-8">
+          <main id="workspace" className="flex-1 px-4 pb-12 pt-5 sm:px-6 lg:px-8">
             {error && (
-              <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                <span className="flex items-start gap-2">
+              <div
+                role="alert"
+                className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                <span className="flex min-w-0 items-start gap-2">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  {error}
+                  <span className="min-w-0">{error}</span>
                 </span>
-                <button
-                  onClick={() => setError(null)}
-                  className="rounded-md px-1.5 py-0.5 text-amber-300/70 transition hover:bg-amber-500/10 hover:text-amber-200"
-                >
-                  dismiss
-                </button>
+                <span className="flex shrink-0 items-center gap-1">
+                  <button
+                    onClick={() => {
+                      setError(null);
+                      setInitialLoading(true);
+                      void refreshAll();
+                    }}
+                    className="rounded-md px-2 py-0.5 font-medium text-amber-200 transition hover:bg-amber-500/15"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    onClick={() => setError(null)}
+                    className="rounded-md px-1.5 py-0.5 text-amber-300/70 transition hover:bg-amber-500/10 hover:text-amber-200"
+                  >
+                    Dismiss
+                  </button>
+                </span>
               </div>
             )}
 
@@ -591,7 +705,24 @@ export default function HomePage() {
               </div>
             </div>
 
-            {leads.length === 0 ? (
+            {initialLoading && leads.length === 0 ? (
+              <div
+                aria-hidden="true"
+                className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                data-testid="board-skeleton"
+              >
+                {Array.from({ length: 4 }).map((_, column) => (
+                  <div
+                    key={column}
+                    className="space-y-2 rounded-2xl border border-white/[0.06] bg-white/[0.02] p-3"
+                  >
+                    <div className="skeleton h-3 w-24" />
+                    <div className="skeleton h-16 w-full" />
+                    <div className="skeleton h-16 w-full" />
+                  </div>
+                ))}
+              </div>
+            ) : leads.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.1] bg-white/[0.015] px-6 py-20 text-center">
                 <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-300">
                   <Users className="h-5 w-5" />
@@ -655,6 +786,10 @@ export default function HomePage() {
             setShowUploadDocument(false);
             await refreshAll();
             setSelectedLeadId(leadId);
+            toast.success(
+              "Document uploaded",
+              `${file.name} is being processed — requirements will appear in a moment.`,
+            );
           }}
         />
       )}
@@ -667,7 +802,24 @@ export default function HomePage() {
             setShowNewLead(false);
             await refreshAll();
             setSelectedLeadId(created.id);
+            toast.success("Lead created", `${created.company_name} is in the pipeline.`);
           }}
+        />
+      )}
+
+      {showAccount && (
+        <AccountModal
+          user={user}
+          onClose={() => setShowAccount(false)}
+          onPasswordChanged={(nextUser) => {
+            setUser(nextUser);
+            setError(null);
+            void refreshAll();
+          }}
+          onSignedOutEverywhere={() => {
+            logout("You signed out of every device. Please sign in again.");
+          }}
+          onSessionError={handleSessionError}
         />
       )}
 

@@ -269,7 +269,10 @@ async function main() {
         env: {
           ...process.env,
           NEXT_DIST_DIR: ".next-e2e",
-          NEXT_PUBLIC_API_URL: `http://127.0.0.1:${PORTS.backend}`,
+          // Same-origin proxy: the browser talks to Next on 3100 and Next
+          // forwards /api to the isolated backend, so cookie auth is exercised
+          // exactly as it is in production.
+          API_PROXY_TARGET: `http://127.0.0.1:${PORTS.backend}`,
           NEXT_TELEMETRY_DISABLED: "1",
         },
         stdio: "inherit",
@@ -292,7 +295,12 @@ async function main() {
     ],
     {
       cwd: frontendDir,
-      env: { ...process.env, NEXT_DIST_DIR: ".next-e2e", NEXT_TELEMETRY_DISABLED: "1" },
+      env: {
+        ...process.env,
+        NEXT_DIST_DIR: ".next-e2e",
+        API_PROXY_TARGET: `http://127.0.0.1:${PORTS.backend}`,
+        NEXT_TELEMETRY_DISABLED: "1",
+      },
     },
   );
   await waitForHttp(`http://127.0.0.1:${PORTS.frontend}/`, 60_000);

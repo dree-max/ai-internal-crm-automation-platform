@@ -21,8 +21,9 @@ from app.schemas import (
     ProposalGenerateRequest,
     ProposalOut,
 )
-from app.security import get_current_user
+from app.security import get_current_user, require_admin
 from app.services.ai import draft_proposal
+from app.services.file_validation import UnsupportedUpload, validate_upload_content
 from app.workflows.engine import event_bus
 
 router = APIRouter(prefix="/api/leads", tags=["leads"], dependencies=[Depends(get_current_user)])
@@ -41,6 +42,19 @@ def _safe_filename(raw: str) -> str:
     name = Path(raw or "document").name
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", name).strip() or "document"
     return name[:120]
+
+
+def _resolve_owner_id(db: Session, owner_id: int | None) -> int | None:
+    """Only active users may own a lead (prevents dangling/invalid owners)."""
+    if owner_id is None:
+        return None
+    owner = db.get(User, owner_id)
+    if owner is None or not owner.is_active:
+        raise HTTPException(
+            status_code=422,
+            detail="Owner must be an active teammate.",
+        )
+    return owner.id
 
 
 def apply_stage_change(db: Session, lead: Lead, new_stage: str, actor: str) -> bool:
@@ -77,7 +91,7 @@ def apply_stage_change(db: Session, lead: Lead, new_stage: str, actor: str) -> b
 @router.get("", response_model=list[LeadOut])
 def list_leads(
     stage: str | None = None,
-    q: str | None = None,
+    q: str | None = Query(default=None, max_length=200),
     owner_id: int | None = None,
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -104,7 +118,7 @@ def list_leads(
 def create_lead(
     payload: LeadCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ) -> Lead:
-    owner_id = payload.owner_id or user.id
+    owner_id = _resolve_owner_id(db, payload.owner_id) or user.id
     owner_name = payload.owner or user.name
     lead = Lead(
         company_name=payload.company_name.strip(),
@@ -141,6 +155,8 @@ def update_lead(
     updates = payload.model_dump(exclude_unset=True)
 
     new_stage = updates.pop("stage", None)
+    if "owner_id" in updates:
+        updates["owner_id"] = _resolve_owner_id(db, updates["owner_id"])
     if "contact_email" in updates and updates["contact_email"] is not None:
         updates["contact_email"] = str(updates["contact_email"]).lower()
 
@@ -158,7 +174,12 @@ def update_lead(
 
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_lead(lead_id: int, db: Session = Depends(get_db)) -> None:
+def delete_lead(
+    lead_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> None:
+    """Deleting a lead cascades to documents, proposals and invoices: admin only."""
     lead = _get_lead_or_404(db, lead_id)
     db.delete(lead)
     db.commit()
@@ -191,8 +212,10 @@ def create_activity(
     user: User = Depends(get_current_user),
 ) -> Activity:
     _get_lead_or_404(db, lead_id)
+    # The actor is always the authenticated user: audit entries must not be
+    # forgeable by a client-supplied field.
     activity = Activity(
-        lead_id=lead_id, kind=payload.kind, summary=payload.summary, actor=payload.actor or user.name
+        lead_id=lead_id, kind=payload.kind, summary=payload.summary, actor=user.name
     )
     db.add(activity)
     db.commit()
@@ -232,9 +255,16 @@ async def upload_document(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
     if len(payload) > settings.max_upload_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=f"File exceeds the {settings.max_upload_bytes // (1024 * 1024)} MB limit.",
         )
+
+    try:
+        validate_upload_content(original_name, payload)
+    except UnsupportedUpload as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
     upload_root = Path(settings.upload_dir)
     upload_root.mkdir(parents=True, exist_ok=True)

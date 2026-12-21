@@ -38,10 +38,18 @@ class LoginRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    access_token: str
+    # Omitted when ALLOW_BEARER_TOKENS=false (cookie-only deployments).
+    access_token: str | None = None
     token_type: str = "bearer"
     expires_in: int
     user: UserOut
+
+
+class SessionResponse(BaseModel):
+    """Cookie-based sign-in result: no credential is exposed to JavaScript."""
+
+    user: UserOut
+    expires_in: int
 
 
 class PasswordChange(BaseModel):

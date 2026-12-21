@@ -13,6 +13,7 @@ import {
   type WorkflowRun,
 } from "@/lib/api";
 import { initials } from "@/lib/format";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 
 interface Props {
   currentUser: User;
@@ -74,13 +75,7 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
     void refresh();
   }, [refresh]);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, onClose);
 
   async function run(key: string, action: () => Promise<void>) {
     setBusy(key);
@@ -141,7 +136,10 @@ export default function AdminPanel({ currentUser, onClose, onSessionError }: Pro
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="animate-scale-in my-6 w-full max-w-5xl overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0f0f15] shadow-2xl shadow-black/60">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-scale-in my-6 w-full max-w-5xl overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0f0f15] shadow-2xl shadow-black/60">
         <header className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-300">

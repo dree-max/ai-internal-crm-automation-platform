@@ -33,6 +33,7 @@ import {
 } from "@/lib/api";
 import { fmtCurrency, fmtDateTime as fmt, initials } from "@/lib/format";
 import { STAGES } from "@/lib/stages";
+import { useFocusTrap } from "@/lib/useFocusTrap";
 
 interface Props {
   lead: Lead;
@@ -153,13 +154,7 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
     }
   }, [loading, activeTab, invoices.length]);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const drawerRef = useFocusTrap<HTMLElement>(true, onClose);
 
   const selectedProposal = useMemo(
     () => proposals.find((proposal) => proposal.id === selectedProposalId) ?? null,
@@ -205,6 +200,8 @@ export default function LeadDrawer({ lead, user, onClose, onLeadChanged, onSessi
       />
 
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         aria-label={`Lead record: ${lead.company_name}`}
         className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl animate-slide-in-right flex-col border-l border-white/[0.08] bg-[#0c0c11] shadow-2xl shadow-black/60"
       >
