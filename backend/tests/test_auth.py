@@ -61,6 +61,9 @@ def test_login_failures(client, admin):
 
 
 def test_me_requires_valid_token(client, admin, admin_headers):
+    # Signing in above set session cookies in this client; drop them to act as
+    # an anonymous browser.
+    client.cookies.clear()
     assert client.get("/api/auth/me").status_code == 401
     assert client.get("/api/auth/me", headers={"Authorization": "Bearer nonsense"}).status_code == 401
 

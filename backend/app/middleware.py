@@ -5,6 +5,7 @@ error responses, so a misbehaving client cannot smuggle an unlabelled or
 oversized request past the application.
 """
 
+import hmac
 import logging
 import re
 import uuid
@@ -19,6 +20,15 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS", "TRACE"}
+# Sign-in / sign-out manage their own credentials and must not require a token
+# the caller does not have yet.
+_CSRF_EXEMPT_PATHS = {
+    "/api/auth/login",
+    "/api/auth/session",
+    "/api/auth/register",
+    "/api/auth/logout",
+}
 _DOCS_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
 
 API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -113,3 +123,52 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 "Strict-Transport-Security",
                 f"max-age={settings.hsts_seconds}; includeSubDomains",
             )
+
+
+class CSRFMiddleware(BaseHTTPMiddleware):
+    """Double-submit CSRF protection for cookie-authenticated writes.
+
+    Requests authenticated with ``Authorization: Bearer`` are not vulnerable to
+    CSRF (a browser never attaches that header automatically) and are skipped.
+    Requests made with the session cookie must echo the readable CSRF cookie in
+    ``X-CSRF-Token``.
+    """
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if (
+            request.method in _SAFE_METHODS
+            or not request.url.path.startswith("/api/")
+            or request.url.path in _CSRF_EXEMPT_PATHS
+            or request.headers.get("authorization")
+        ):
+            return await call_next(request)
+
+        if not request.cookies.get(settings.auth_cookie_name):
+            # No session cookie: let the route answer 401 as usual.
+            return await call_next(request)
+
+        header_value = request.headers.get("x-csrf-token", "")
+        cookie_value = request.cookies.get(settings.csrf_cookie_name, "")
+        if (
+            not header_value
+            or not cookie_value
+            or not hmac.compare_digest(header_value, cookie_value)
+        ):
+            request_id = getattr(request.state, "request_id", "")
+            logger.warning(
+                "CSRF check failed path=%s method=%s ip=%s request_id=%s",
+                request.url.path,
+                request.method,
+                request.client.host if request.client else "unknown",
+                request_id or "-",
+            )
+            return JSONResponse(
+                {
+                    "detail": "CSRF token missing or invalid. Reload the page and try again.",
+                    "request_id": request_id,
+                },
+                status_code=403,
+                headers={"X-Request-ID": request_id} if request_id else None,
+            )
+
+        return await call_next(request)

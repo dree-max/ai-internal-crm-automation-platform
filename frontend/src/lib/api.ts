@@ -6,8 +6,21 @@
  */
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 const TOKEN_KEY = "crm_access_token";
+const SESSION_EXPIRY_KEY = "crm_session_expires_at";
+const CSRF_COOKIE = "crm_csrf";
 const REQUEST_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+
+/**
+ * Cookie auth is the default whenever the API is same-origin (through the Next
+ * proxy): the session lives in an HttpOnly cookie that JavaScript cannot read.
+ * A cross-origin API (NEXT_PUBLIC_API_URL set) falls back to bearer tokens,
+ * because SameSite cookies are not sent cross-site.
+ */
+export type AuthMode = "cookie" | "bearer";
+export const AUTH_MODE: AuthMode =
+  (process.env.NEXT_PUBLIC_AUTH_MODE as AuthMode | undefined) ??
+  (process.env.NEXT_PUBLIC_API_URL ? "bearer" : "cookie");
 
 export class ApiError extends Error {
   status: number;
@@ -20,7 +33,9 @@ export class ApiError extends Error {
 
 let token: string | null = null;
 
+/** Bearer-mode only: cookie mode never stores a credential in JavaScript. */
 export function getToken(): string | null {
+  if (AUTH_MODE !== "bearer") return null;
   if (token) return token;
   if (typeof window !== "undefined") {
     token = window.localStorage.getItem(TOKEN_KEY);
@@ -29,10 +44,49 @@ export function getToken(): string | null {
 }
 
 export function setToken(value: string | null) {
+  if (AUTH_MODE !== "bearer") return;
   token = value;
   if (typeof window === "undefined") return;
   if (value) window.localStorage.setItem(TOKEN_KEY, value);
   else window.localStorage.removeItem(TOKEN_KEY);
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const prefix = `${name}=`;
+  const match = document.cookie.split("; ").find((row) => row.startsWith(prefix));
+  return match ? decodeURIComponent(match.slice(prefix.length)) : null;
+}
+
+/** Remember when the session ends (a timestamp reveals nothing sensitive). */
+export function setSessionExpiry(expiresInSeconds: number) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SESSION_EXPIRY_KEY, String(Date.now() + expiresInSeconds * 1000));
+}
+
+export function clearSessionHint() {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(SESSION_EXPIRY_KEY);
+  window.localStorage.removeItem(TOKEN_KEY);
+  token = null;
+}
+
+/**
+ * Whether a credential may exist. The HttpOnly cookie is invisible to
+ * JavaScript, so cookie mode answers optimistically and lets /me decide.
+ */
+export function hasSessionCredential(): boolean {
+  return AUTH_MODE === "cookie" ? true : Boolean(getToken());
+}
+
+/** Make sure the readable CSRF cookie exists before a mutating request. */
+export async function ensureCsrfToken(): Promise<void> {
+  if (AUTH_MODE !== "cookie" || readCookie(CSRF_COOKIE)) return;
+  try {
+    await request<{ csrf_token: string }>("/api/auth/csrf");
+  } catch {
+    /* the request path itself will surface any real problem */
+  }
 }
 
 function decodeTokenPayload(value: string): Record<string, unknown> | null {
@@ -52,13 +106,19 @@ function decodeTokenPayload(value: string): Record<string, unknown> | null {
   }
 }
 
-/** Unix epoch (ms) at which the stored token expires, or null when unknown. */
-export function getTokenExpiry(): number | null {
-  const current = getToken();
-  if (!current) return null;
-  const payload = decodeTokenPayload(current);
-  const exp = payload?.exp;
-  return typeof exp === "number" ? exp * 1000 : null;
+/** Unix epoch (ms) at which the session expires, or null when unknown. */
+export function getSessionExpiry(): number | null {
+  if (AUTH_MODE === "bearer") {
+    const current = getToken();
+    if (!current) return null;
+    const payload = decodeTokenPayload(current);
+    const exp = payload?.exp;
+    return typeof exp === "number" ? exp * 1000 : null;
+  }
+  if (typeof window === "undefined") return null;
+  const stored = window.localStorage.getItem(SESSION_EXPIRY_KEY);
+  const parsed = stored ? Number(stored) : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** Broadcast when the API rejects a request as unauthenticated (401). */
@@ -80,10 +140,15 @@ export interface User {
 }
 
 export interface TokenResponse {
-  access_token: string;
+  access_token: string | null;
   token_type: string;
   expires_in: number;
   user: User;
+}
+
+export interface SessionResponse {
+  user: User;
+  expires_in: number;
 }
 
 export interface Lead {
@@ -241,8 +306,16 @@ export interface DashboardStats {
 // ------------------------------------------------------------------ transport
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  const current = getToken();
-  if (current) headers.set("Authorization", `Bearer ${current}`);
+  const method = (init.method ?? "GET").toUpperCase();
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
+
+  if (AUTH_MODE === "bearer") {
+    const current = getToken();
+    if (current) headers.set("Authorization", `Bearer ${current}`);
+  } else if (mutating) {
+    const csrf = readCookie(CSRF_COOKIE);
+    if (csrf) headers.set("X-CSRF-Token", csrf);
+  }
   if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -253,6 +326,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
       headers,
+      credentials: AUTH_MODE === "cookie" ? "include" : "same-origin",
       signal: init.signal ?? AbortSignal.timeout(timeout),
     });
   } catch (error) {
@@ -263,7 +337,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith("/api/auth/login")) {
+    if (
+      res.status === 401 &&
+      !path.startsWith("/api/auth/login") &&
+      !path.startsWith("/api/auth/session")
+    ) {
       announceUnauthorized();
     }
     let detail = `Request failed (${res.status})`;
@@ -291,15 +369,44 @@ export const api = {
 
   register: (data: { email: string; name: string; password: string; role?: string }) =>
     request<User>("/api/auth/register", json(data)),
+  /** Bearer-mode sign-in for scripts/API clients (returns a token). */
   login: (email: string, password: string) =>
     request<TokenResponse>("/api/auth/login", json({ email, password })),
+  /** Browser sign-in: sets HttpOnly cookies and returns no credential. */
+  createSession: async (email: string, password: string) => {
+    const session = await request<SessionResponse>(
+      "/api/auth/session",
+      json({ email, password }),
+    );
+    setSessionExpiry(session.expires_in);
+    await ensureCsrfToken();
+    return session;
+  },
+  logout: async () => {
+    try {
+      await request<void>("/api/auth/logout", { method: "POST" });
+    } finally {
+      clearSessionHint();
+    }
+  },
+  logoutAll: async () => {
+    try {
+      await request<void>("/api/auth/logout-all", { method: "POST" });
+    } finally {
+      clearSessionHint();
+    }
+  },
+  ensureCsrfToken,
   me: () => request<User>("/api/auth/me"),
-  /** Rotates the password, revokes other sessions and returns a fresh token. */
-  changePassword: (current_password: string, new_password: string) =>
-    request<TokenResponse>(
-      "/api/auth/change-password",
-      json({ current_password, new_password }),
-    ),
+  /** Rotates the password, revokes other sessions and refreshes this one. */
+  changePassword: async (current_password: string, new_password: string) => {
+    const result = await request<TokenResponse>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    });
+    setSessionExpiry(result.expires_in);
+    return result;
+  },
 
   listUsers: () => request<User[]>("/api/users"),
   updateUser: (id: number, data: Partial<Pick<User, "name" | "role" | "is_active">> & { password?: string }) =>

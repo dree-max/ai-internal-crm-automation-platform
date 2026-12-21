@@ -1,16 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { Eye, EyeOff, KeyRound, Loader2, ShieldCheck, X } from "lucide-react";
-import { ApiError, api, setToken, type TokenResponse, type User } from "@/lib/api";
+import { Eye, EyeOff, KeyRound, Loader2, LogOut, ShieldCheck, X } from "lucide-react";
+import { ApiError, api, type User } from "@/lib/api";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useToast } from "@/components/Toast";
 
 interface Props {
   user: User;
   onClose: () => void;
-  /** Receives the freshly minted token so the current session continues. */
-  onPasswordChanged: (session: TokenResponse) => void;
+  /** The refreshed profile after a successful password change. */
+  onPasswordChanged: (user: User) => void;
+  /** Called after revoking every session, including this one. */
+  onSignedOutEverywhere: () => void;
   onSessionError: (error: unknown) => void;
 }
 
@@ -69,11 +71,19 @@ function PasswordInput({
   );
 }
 
-export default function AccountModal({ user, onClose, onPasswordChanged, onSessionError }: Props) {
+export default function AccountModal({
+  user,
+  onClose,
+  onPasswordChanged,
+  onSignedOutEverywhere,
+  onSessionError,
+}: Props) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+  const [busyAll, setBusyAll] = useState(false);
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useFocusTrap<HTMLFormElement>(true, onClose);
   const toast = useToast();
@@ -87,8 +97,7 @@ export default function AccountModal({ user, onClose, onPasswordChanged, onSessi
     setError(null);
     try {
       const session = await api.changePassword(current, next);
-      setToken(session.access_token);
-      onPasswordChanged(session);
+      onPasswordChanged(session.user);
       toast.success(
         "Password updated",
         "Other devices were signed out. This session stays connected.",
@@ -102,6 +111,29 @@ export default function AccountModal({ user, onClose, onPasswordChanged, onSessi
       setError(err instanceof ApiError ? err.message : "Could not update the password.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function signOutEverywhere() {
+    if (!confirmSignOutAll) {
+      setConfirmSignOutAll(true);
+      return;
+    }
+    setBusyAll(true);
+    setError(null);
+    try {
+      await api.logoutAll();
+      onSignedOutEverywhere();
+      onClose();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSessionError(err);
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : "Could not revoke the sessions.");
+      setConfirmSignOutAll(false);
+    } finally {
+      setBusyAll(false);
     }
   }
 
@@ -194,6 +226,38 @@ export default function AccountModal({ user, onClose, onPasswordChanged, onSessi
             {error}
           </div>
         )}
+
+        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-3">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-zinc-300">
+            <LogOut className="h-3.5 w-3.5 text-rose-300" /> Sessions
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+            Lost a laptop or shared a screen? Revoke every signed-in device. You will need to sign
+            in again.
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOutEverywhere()}
+            disabled={busyAll}
+            className={`mt-2.5 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition disabled:opacity-50 ${
+              confirmSignOutAll
+                ? "border-rose-400/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                : "border-white/[0.1] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08]"
+            }`}
+          >
+            {busyAll && <Loader2 className="h-3 w-3 animate-spin" />}
+            {confirmSignOutAll ? "Confirm: sign out everywhere" : "Sign out of all devices"}
+          </button>
+          {confirmSignOutAll && (
+            <button
+              type="button"
+              onClick={() => setConfirmSignOutAll(false)}
+              className="ml-2 text-[11px] text-zinc-500 transition hover:text-zinc-300"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
 
         <div className="flex items-center justify-end gap-2 pt-1">
           <button

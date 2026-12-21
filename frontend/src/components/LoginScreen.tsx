@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Eye, EyeOff, FileText, Loader2, Lock, Mail, ShieldCheck, Sparkles, User, Zap } from "lucide-react";
-import { ApiError, api, setToken, type User as ApiUser } from "@/lib/api";
+import { ApiError, api, type User as ApiUser } from "@/lib/api";
 
 interface Props {
   onAuthenticated: (user: ApiUser) => void;
@@ -45,8 +45,8 @@ export default function LoginScreen({ onAuthenticated, initialError }: Props) {
       if (mode === "register") {
         await api.register({ email, name, password });
       }
-      const session = await api.login(email, password);
-      setToken(session.access_token);
+      // Cookie session: the credential never reaches JavaScript.
+      const session = await api.createSession(email, password);
       onAuthenticated(session.user);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong.");

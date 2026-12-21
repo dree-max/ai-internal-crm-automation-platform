@@ -35,9 +35,9 @@ import {
   ApiError,
   UNAUTHORIZED_EVENT,
   api,
-  getToken,
-  getTokenExpiry,
-  setToken,
+  clearSessionHint,
+  getSessionExpiry,
+  hasSessionCredential,
   type DashboardStats,
   type Lead,
   type User,
@@ -113,7 +113,9 @@ export default function HomePage() {
   }, []);
 
   const logout = useCallback((message?: string) => {
-    setToken(null);
+    // Clear the cookie server-side as well as the in-memory UI state.
+    void api.logout().catch(() => undefined);
+    clearSessionHint();
     setUser(null);
     setLeads([]);
     setStats(null);
@@ -156,17 +158,18 @@ export default function HomePage() {
 
   useEffect(() => {
     async function bootstrap() {
-      if (!getToken()) {
+      if (!hasSessionCredential()) {
         setBooting(false);
         return;
       }
       try {
         const me = await api.me();
         setUser(me);
+        await api.ensureCsrfToken();
         await refreshAll();
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          setToken(null);
+          clearSessionHint();
           setError("Your session expired. Please sign in again.");
         } else {
           setError("Could not reach the API. Is the backend running?");
@@ -191,7 +194,7 @@ export default function HomePage() {
     if (!user) return;
     let warnedFor: number | null = null;
     const check = () => {
-      const expiry = getTokenExpiry();
+      const expiry = getSessionExpiry();
       if (!expiry) return;
       const remaining = expiry - Date.now();
       if (remaining <= 0) {
@@ -808,10 +811,13 @@ export default function HomePage() {
         <AccountModal
           user={user}
           onClose={() => setShowAccount(false)}
-          onPasswordChanged={(session) => {
-            setUser(session.user);
+          onPasswordChanged={(nextUser) => {
+            setUser(nextUser);
             setError(null);
             void refreshAll();
+          }}
+          onSignedOutEverywhere={() => {
+            logout("You signed out of every device. Please sign in again.");
           }}
           onSessionError={handleSessionError}
         />

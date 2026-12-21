@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -195,14 +195,34 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 
 def get_optional_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     db: Session = Depends(get_db),
 ) -> User | None:
-    """Resolve the caller when a bearer token is present, otherwise return None."""
-    if credentials is None or not credentials.credentials:
+    """Resolve the caller from the session cookie or a bearer token.
+
+    The browser uses an HttpOnly session cookie; API clients may keep sending
+    ``Authorization: Bearer`` while ``ALLOW_BEARER_TOKENS`` is enabled. The
+    chosen mechanism is recorded on the request so the CSRF middleware can
+    reason about it.
+    """
+    token_value = ""
+    via_cookie = False
+
+    if settings.allow_bearer_tokens and credentials is not None and credentials.credentials:
+        token_value = credentials.credentials
+    else:
+        cookie_token = request.cookies.get(settings.auth_cookie_name, "")
+        if cookie_token:
+            token_value = cookie_token
+            via_cookie = True
+
+    request.state.auth_via_cookie = via_cookie
+    if not token_value:
         return None
+
     try:
-        payload = decode_access_token(credentials.credentials)
+        payload = decode_access_token(token_value)
     except AuthError:
         return None
 
@@ -231,6 +251,42 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required.")
     return user
+
+
+# ------------------------------------------------------------------- cookies
+def new_csrf_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _cookie_kwargs(max_age: int) -> dict[str, Any]:
+    return {
+        "max_age": max_age,
+        "path": "/",
+        "samesite": settings.auth_cookie_samesite,  # type: ignore[arg-type]
+        "secure": settings.cookie_secure,
+    }
+
+
+def set_session_cookies(
+    response: Response, token: str, *, ttl_seconds: int, csrf_token: str | None = None
+) -> str:
+    """Attach the HttpOnly session cookie and the readable CSRF cookie."""
+    csrf = csrf_token or new_csrf_token()
+    kwargs = _cookie_kwargs(ttl_seconds)
+    response.set_cookie(settings.auth_cookie_name, token, httponly=True, **kwargs)
+    # Deliberately readable by the SPA: it echoes this value in X-CSRF-Token.
+    response.set_cookie(settings.csrf_cookie_name, csrf, httponly=False, **kwargs)
+    return csrf
+
+
+def clear_session_cookies(response: Response) -> None:
+    for name in (settings.auth_cookie_name, settings.csrf_cookie_name):
+        response.delete_cookie(
+            name,
+            path="/",
+            samesite=settings.auth_cookie_samesite,  # type: ignore[arg-type]
+            secure=settings.cookie_secure,
+        )
 
 
 # ------------------------------------------------------- brute-force limiting

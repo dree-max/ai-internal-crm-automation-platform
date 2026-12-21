@@ -118,6 +118,11 @@ Copy `.env.example` to `backend/.env` and adjust as needed.
 | `LOGIN_MAX_ATTEMPTS_PER_IP` | `40` | Failed sign-ins per source IP per window. |
 | `LOGIN_ATTEMPT_WINDOW_SECONDS` | `900` | Sliding window for both counters. |
 | `TRUST_FORWARDED_FOR` | `false` | Honour `X-Forwarded-For` for throttling; enable only behind your own proxy. |
+| `ALLOW_BEARER_TOKENS` | `true` | Keep `Authorization: Bearer` working for scripts. `false` = cookie-only sessions. |
+| `AUTH_COOKIE_NAME` | `crm_session` | HttpOnly session cookie. |
+| `CSRF_COOKIE_NAME` | `crm_csrf` | Readable double-submit CSRF cookie echoed in `X-CSRF-Token`. |
+| `AUTH_COOKIE_SAMESITE` | `strict` | `strict`, `lax` or `none` (the last needs `AUTH_COOKIE_SECURE=true`). |
+| `AUTH_COOKIE_SECURE` | unset | `Secure` flag; defaults to on in production, off in development. |
 | `ENABLE_DOCS` | unset | `/docs` is on outside production, off in production; set `true` to override. |
 | `SECURITY_HEADERS_ENABLED` | `true` | CSP, `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`, HSTS in production. |
 | `HSTS_SECONDS` | `31536000` | `Strict-Transport-Security` max-age (production only). |
@@ -264,6 +269,8 @@ touched.
 cd frontend
 node node_modules/playwright/cli.js install chromium   # once, downloads the browser
 node e2e/run.mjs                                        # or: npm.cmd run test:e2e
+# No bundled browser available? Point it at any Chromium build:
+E2E_CHROMIUM_PATH=/path/to/chromium node e2e/run.mjs
 node e2e/run.mjs --no-build                             # reuse the last .next-e2e build
 node e2e/run.mjs 03-leads                               # run one spec file
 ```
@@ -312,6 +319,15 @@ cd backend
 
 #### Sign-in and sessions
 
+- The browser signs in through `POST /api/auth/session` and receives an
+  **HttpOnly, SameSite=Strict** session cookie. No credential is ever exposed to
+  JavaScript, so an XSS cannot exfiltrate the session. Mutating requests must
+  echo the readable `crm_csrf` cookie in `X-CSRF-Token` (double-submit CSRF).
+- API clients can keep using `POST /api/auth/login` and bearer tokens; set
+  `ALLOW_BEARER_TOKENS=false` to disable that path entirely.
+- `POST /api/auth/logout` clears the cookies; `POST /api/auth/logout-all`
+  revokes every session for that account (also exposed as **Sign out of all
+  devices** in Account & security).
 - Passwords use PBKDF2-HMAC-SHA256 at 260,000 iterations with a per-password
   salt. Login always performs a hash comparison (even for unknown emails) so
   response timing does not reveal whether an account exists.
@@ -347,7 +363,8 @@ cd backend
   trace.
 - The frontend sends its own CSP and hardening headers (`next.config.ts`),
   hides `X-Powered-By`, marks the workspace `noindex`, and proxies the API
-  same-origin by default.
+  same-origin by default — which is what makes `SameSite=Strict` cookies work
+  without CORS.
 
 #### Authorization and data integrity
 

@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     # (used for per-IP throttling) trustworthy instead of client-spoofable.
     trust_forwarded_for: bool = False
 
+    # Browser sessions. The UI authenticates with an HttpOnly cookie plus a
+    # double-submit CSRF cookie; bearer tokens remain available for scripts and
+    # integrations when ALLOW_BEARER_TOKENS is on.
+    auth_cookie_name: str = "crm_session"
+    csrf_cookie_name: str = "crm_csrf"
+    auth_cookie_samesite: str = "strict"
+    # None -> Secure cookies in production, plain HTTP allowed in development.
+    auth_cookie_secure: bool | None = None
+    allow_bearer_tokens: bool = True
+
     # HTTP hardening
     # None -> interactive docs are served outside production, hidden in production.
     enable_docs: bool | None = None
@@ -82,6 +92,12 @@ class Settings(BaseSettings):
         if self.enable_docs is not None:
             return self.enable_docs
         return not self.is_production
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.auth_cookie_secure is not None:
+            return self.auth_cookie_secure
+        return self.is_production
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -152,6 +168,14 @@ class Settings(BaseSettings):
             raise ValueError("Login attempt limits must be positive.")
         if self.max_json_request_bytes < 1024:
             raise ValueError("MAX_JSON_REQUEST_BYTES must be at least 1024.")
+        samesite = self.auth_cookie_samesite.strip().lower()
+        if samesite not in {"strict", "lax", "none"}:
+            raise ValueError("AUTH_COOKIE_SAMESITE must be strict, lax or none.")
+        if samesite == "none" and not self.cookie_secure:
+            raise ValueError(
+                "AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true (browsers reject "
+                "SameSite=None cookies without Secure)."
+            )
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

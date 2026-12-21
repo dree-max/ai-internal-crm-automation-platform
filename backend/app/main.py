@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import auth, dashboard, documents, integrations, leads, proposals, users, workflows
 from app.config import settings
-from app.middleware import SecurityMiddleware
+from app.middleware import CSRFMiddleware, SecurityMiddleware
 from app.migrations import init_db
 from app.schemas import HealthOut
 from app.workflows.handlers import register_workflows
@@ -53,7 +53,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
     docs_url="/docs" if settings.docs_enabled else None,
     redoc_url="/redoc" if settings.docs_enabled else None,
@@ -71,6 +71,7 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
     max_age=600,
 )
+app.add_middleware(CSRFMiddleware)
 app.add_middleware(SecurityMiddleware)
 
 app.include_router(auth.router)

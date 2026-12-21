@@ -1,15 +1,23 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
 from app.models import User, UserRole
-from app.schemas import LoginRequest, PasswordChange, TokenResponse, UserCreate, UserOut
+from app.schemas import (
+    LoginRequest,
+    PasswordChange,
+    SessionResponse,
+    TokenResponse,
+    UserCreate,
+    UserOut,
+)
 from app.security import (
     PasswordPolicyError,
+    clear_session_cookies,
     create_access_token,
     dummy_password_hash,
     get_current_user,
@@ -17,6 +25,8 @@ from app.security import (
     hash_password,
     login_limiter,
     login_rate_limit_keys,
+    new_csrf_token,
+    set_session_cookies,
     validate_password_policy,
     verify_password,
 )
@@ -47,6 +57,93 @@ def _client_ip(request: Request) -> str:
         if forwarded:
             return forwarded.split(",")[0].strip() or "unknown"
     return request.client.host if request.client else "unknown"
+
+
+def _ttl_seconds() -> int:
+    return settings.access_token_ttl_minutes * 60
+
+
+def _issue_token(user: User) -> str:
+    return create_access_token(user.email, user.role, token_version=user.token_version or 0)
+
+
+def _authenticate(payload: LoginRequest, request: Request, db: Session) -> User:
+    """Verify credentials, applying brute-force protection and audit logging."""
+    email = _normalize_email(str(payload.email))
+    client_ip = _client_ip(request)
+    identifier_key, ip_key = login_rate_limit_keys(client_ip, email)
+
+    # Two buckets: one for this account (stops password guessing) and a looser
+    # per-IP bucket (stops spraying many accounts from one host).
+    retry_after = max(
+        login_limiter.retry_after(
+            identifier_key,
+            limit=settings.login_max_attempts,
+            window=settings.login_attempt_window_seconds,
+        ),
+        login_limiter.retry_after(
+            ip_key,
+            limit=settings.login_max_attempts_per_ip,
+            window=settings.login_attempt_window_seconds,
+        ),
+    )
+    if retry_after:
+        logger.warning(
+            "auth.login.throttled email=%s ip=%s retry_after=%ss request_id=%s",
+            email,
+            client_ip,
+            retry_after,
+            getattr(request.state, "request_id", "-"),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-in attempts. Please wait a few minutes and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user = db.query(User).filter(User.email == email).first()
+    if user is None:
+        # Spend the same hashing work as a real verification so the response
+        # time does not reveal whether the account exists.
+        verify_password(payload.password, dummy_password_hash())
+        login_limiter.record_failure(identifier_key)
+        login_limiter.record_failure(ip_key)
+        logger.warning(
+            "auth.login.failed email=%s ip=%s reason=unknown_account request_id=%s",
+            email,
+            client_ip,
+            getattr(request.state, "request_id", "-"),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password."
+        )
+
+    if not verify_password(payload.password, user.hashed_password):
+        login_limiter.record_failure(identifier_key)
+        login_limiter.record_failure(ip_key)
+        logger.warning(
+            "auth.login.failed email=%s ip=%s reason=bad_password request_id=%s",
+            email,
+            client_ip,
+            getattr(request.state, "request_id", "-"),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password."
+        )
+
+    if not user.is_active:
+        logger.warning("auth.login.blocked email=%s reason=deactivated", user.email)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated.")
+
+    login_limiter.reset(identifier_key)
+    logger.info(
+        "auth.login.success email=%s role=%s ip=%s request_id=%s",
+        user.email,
+        user.role,
+        client_ip,
+        getattr(request.state, "request_id", "-"),
+    )
+    return user
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -104,85 +201,72 @@ def register(
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)) -> TokenResponse:
-    email = _normalize_email(str(payload.email))
-    client_ip = _client_ip(request)
-    identifier_key, ip_key = login_rate_limit_keys(client_ip, email)
+def login(
+    payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)
+) -> TokenResponse:
+    """Sign in. Sets the browser session cookies and, when enabled, returns a token.
 
-    # Two buckets: one for this email+IP pair (stops password guessing) and a
-    # looser per-IP bucket (stops spraying many accounts from one host).
-    retry_after = max(
-        login_limiter.retry_after(
-            identifier_key, limit=settings.login_max_attempts, window=settings.login_attempt_window_seconds
-        ),
-        login_limiter.retry_after(
-            ip_key, limit=settings.login_max_attempts_per_ip, window=settings.login_attempt_window_seconds
-        ),
-    )
-    if retry_after:
-        logger.warning(
-            "auth.login.throttled email=%s ip=%s retry_after=%ss request_id=%s",
-            email,
-            client_ip,
-            retry_after,
-            getattr(request.state, "request_id", "-"),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many sign-in attempts. Please wait a few minutes and try again.",
-            headers={"Retry-After": str(retry_after)},
-        )
-
-    user = db.query(User).filter(User.email == email).first()
-    if user is None:
-        # Spend the same hashing work as a real verification so the response
-        # time does not reveal whether the account exists.
-        verify_password(payload.password, dummy_password_hash())
-        login_limiter.record_failure(identifier_key)
-        login_limiter.record_failure(ip_key)
-        logger.warning(
-            "auth.login.failed email=%s ip=%s reason=unknown_account request_id=%s",
-            email,
-            client_ip,
-            getattr(request.state, "request_id", "-"),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password."
-        )
-
-    if not verify_password(payload.password, user.hashed_password):
-        login_limiter.record_failure(identifier_key)
-        login_limiter.record_failure(ip_key)
-        logger.warning(
-            "auth.login.failed email=%s ip=%s reason=bad_password request_id=%s",
-            email,
-            client_ip,
-            getattr(request.state, "request_id", "-"),
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password."
-        )
-
-    if not user.is_active:
-        logger.warning("auth.login.blocked email=%s reason=deactivated", user.email)
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated.")
-
-    login_limiter.reset(identifier_key)
-    token = create_access_token(
-        user.email, user.role, token_version=user.token_version or 0
-    )
-    logger.info(
-        "auth.login.success email=%s role=%s ip=%s request_id=%s",
-        user.email,
-        user.role,
-        client_ip,
-        getattr(request.state, "request_id", "-"),
-    )
+    Kept for scripts and API clients; the web app uses ``POST /api/auth/session``
+    so no credential ever reaches JavaScript.
+    """
+    user = _authenticate(payload, request, db)
+    token = _issue_token(user)
+    set_session_cookies(response, token, ttl_seconds=_ttl_seconds())
     return TokenResponse(
-        access_token=token,
-        expires_in=settings.access_token_ttl_minutes * 60,
+        access_token=token if settings.allow_bearer_tokens else None,
+        expires_in=_ttl_seconds(),
         user=UserOut.model_validate(user),
     )
+
+
+@router.post("/session", response_model=SessionResponse)
+def create_session(
+    payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)
+) -> SessionResponse:
+    """Cookie-only sign-in for the browser UI."""
+    user = _authenticate(payload, request, db)
+    set_session_cookies(response, _issue_token(user), ttl_seconds=_ttl_seconds())
+    return SessionResponse(user=UserOut.model_validate(user), expires_in=_ttl_seconds())
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(response: Response) -> None:
+    """Clear the browser session cookies."""
+    clear_session_cookies(response)
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+def logout_all(
+    response: Response,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    """Revoke every session for the caller, on every device."""
+    user.token_version = int(user.token_version or 0) + 1
+    db.add(user)
+    db.commit()
+    clear_session_cookies(response)
+    logger.info("auth.logout_all email=%s token_version=%s", user.email, user.token_version)
+
+
+@router.get("/csrf")
+def issue_csrf_token(
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    """Ensure the readable CSRF cookie exists for the current session."""
+    token = request.cookies.get(settings.csrf_cookie_name) or new_csrf_token()
+    response.set_cookie(
+        settings.csrf_cookie_name,
+        token,
+        max_age=_ttl_seconds(),
+        path="/",
+        httponly=False,
+        samesite=settings.auth_cookie_samesite,  # type: ignore[arg-type]
+        secure=settings.cookie_secure,
+    )
+    return {"csrf_token": token}
 
 
 @router.get("/me", response_model=UserOut)
@@ -193,14 +277,11 @@ def me(user: User = Depends(get_current_user)) -> User:
 @router.post("/change-password", response_model=TokenResponse)
 def change_password(
     payload: PasswordChange,
+    response: Response,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> TokenResponse:
-    """Change the caller's password and revoke every previously issued token.
-
-    A fresh token is returned so the current session continues seamlessly while
-    other devices are signed out.
-    """
+    """Change the caller's password, revoke other sessions and rotate this one."""
     if not verify_password(payload.current_password, user.hashed_password):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong.")
     if payload.current_password == payload.new_password:
@@ -218,9 +299,10 @@ def change_password(
     db.refresh(user)
 
     logger.info("auth.password.changed email=%s token_version=%s", user.email, user.token_version)
-    token = create_access_token(user.email, user.role, token_version=user.token_version)
+    token = _issue_token(user)
+    set_session_cookies(response, token, ttl_seconds=_ttl_seconds())
     return TokenResponse(
-        access_token=token,
-        expires_in=settings.access_token_ttl_minutes * 60,
+        access_token=token if settings.allow_bearer_tokens else None,
+        expires_in=_ttl_seconds(),
         user=UserOut.model_validate(user),
     )

@@ -38,7 +38,17 @@ branch; the backlog below is ordered by user impact per unit of risk.
 | Accessibility | Reduced-motion support, higher-contrast mode, search labelled, alerts with `role` |
 | Metadata | Title template, theme colour, `noindex` robots, app icon |
 
-## Wave 2 — next, highest value first
+## Wave 2 — shipped: cookie sessions
+
+| Area | Change |
+| --- | --- |
+| Session storage | HttpOnly + SameSite=Strict session cookie; bearer path kept for scripts and switchable off |
+| CSRF | Double-submit cookie enforced on cookie-authenticated writes; bearer requests exempt |
+| Endpoints | `POST /api/auth/session`, `POST /api/auth/logout`, `POST /api/auth/logout-all`, `GET /api/auth/csrf` |
+| UI | Sign-in/sign-out use cookies; Account & security gained **Sign out of all devices**; session expiry comes from a server-issued lifetime |
+| Tests | 12 new backend tests (`tests/test_cookie_sessions.py`) and the full 17-test Playwright suite now exercises cookies through the same-origin proxy |
+
+## Wave 3 — next, highest value first
 
 1. **Pagination + server-side search.** `listLeads(limit 500)` is already the
    ceiling; add cursor pagination and use `q`/`stage`/`owner_id` filters (the
@@ -61,14 +71,14 @@ branch; the backlog below is ordered by user impact per unit of risk.
 10. **Onboarding checklist** for a brand-new workspace: create lead → upload
     brief → generate proposal → approve → send.
 
-## Wave 3 — security depth
+## Wave 4 — security depth
 
-1. **HttpOnly cookie sessions + CSRF token** (removes the `localStorage` risk).
-2. **TOTP MFA for admins**, then OIDC/SSO for the whole workspace.
-3. **Shared rate-limit store** (Redis) and edge throttling.
-4. **`auth_events` audit table** with admin view/export and login alerts.
-5. **Malware scanning** on upload (ClamAV) and an antivirus failure state.
-6. **Nonce-based CSP** via Next middleware; drop `'unsafe-inline'`.
+1. **TOTP MFA for admins**, then OIDC/SSO for the whole workspace.
+2. **Shared rate-limit store** (Redis) and edge throttling.
+3. **`auth_events` audit table** with admin view/export and login alerts.
+4. **Malware scanning** on upload (ClamAV) and an antivirus failure state.
+5. **Nonce-based CSP** via Next middleware; drop `'unsafe-inline'`.
+6. **Origin/Sec-Fetch-Site checks** alongside the double-submit CSRF token.
 7. **Refresh/rotation tokens** with idle timeout and "sign out everywhere".
 8. **CI gates**: `pip-audit`, `npm audit`, `ruff`, `eslint`, Playwright a11y
    assertions, and the security test file as required checks.
@@ -85,6 +95,6 @@ cd frontend && npx tsc --noEmit && npm run build
 # Full-stack smoke against a running API
 cd backend && .venv/bin/python scripts/e2e_smoke.py http://127.0.0.1:8000
 
-# Browser suite (isolated stack, needs Playwright browsers installed)
+# Browser suite (isolated stack; needs a Chromium, bundled or via E2E_CHROMIUM_PATH)
 cd frontend && node e2e/run.mjs
 ```

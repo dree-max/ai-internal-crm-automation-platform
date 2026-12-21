@@ -6,6 +6,12 @@ import { defineConfig, devices } from "@playwright/test";
  * server, then invokes Playwright. Running `node e2e/run.mjs` directly is the
  * recommended entry point (also wired to `npm run test:e2e`).
  */
+/**
+ * Escape hatch for containers without Playwright's bundled browser: point
+ * E2E_CHROMIUM_PATH at any compatible Chromium build.
+ */
+const chromiumExecutablePath = process.env.E2E_CHROMIUM_PATH;
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
@@ -20,6 +26,9 @@ export default defineConfig({
     screenshot: "only-on-failure",
     video: "off",
     acceptDownloads: true,
+    launchOptions: chromiumExecutablePath
+      ? { executablePath: chromiumExecutablePath, args: ["--no-sandbox"] }
+      : {},
   },
   projects: [
     {

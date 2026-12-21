@@ -58,7 +58,18 @@ const securityHeaders = [
     : [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]),
 ];
 
+/**
+ * Hostnames allowed to request dev assets (HMR, RSC payloads) during `next dev`.
+ * Preview proxies and LAN testing need to be listed explicitly; this has no
+ * effect on production builds.
+ */
+const allowedDevOrigins = (process.env.ALLOWED_DEV_ORIGINS || "127.0.0.1,localhost")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 const nextConfig: NextConfig = {
+  allowedDevOrigins,
   reactStrictMode: true,
   devIndicators: false,
   // Hides the framework version from response headers.

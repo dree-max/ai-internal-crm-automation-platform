@@ -25,7 +25,9 @@ to run behind HTTPS on a host you control.
 | Password policy | Minimum 8 characters (`PASSWORD_MIN_LENGTH`), rejects common passwords, single-character repeats, and passwords containing your name or email |
 | Timing / enumeration | Unknown accounts still run a full hash comparison; the error message is identical to a wrong password |
 | Brute force | Sliding-window counters per account and per source IP, `429` + `Retry-After`; `X-Forwarded-For` ignored unless `TRUST_FORWARDED_FOR=true` |
-| Session revocation | Tokens carry a `tv` claim checked against `users.token_version`; password change, admin reset and deactivation bump it |
+| Session storage | HttpOnly + SameSite=Strict session cookie; no credential is readable by JavaScript |
+| CSRF | Double-submit cookie: cookie-authenticated writes must echo `crm_csrf` in `X-CSRF-Token` |
+| Session revocation | Tokens carry a `tv` claim checked against `users.token_version`; password change, admin reset, "sign out everywhere" and deactivation bump it |
 | Production guard | Startup fails with `ENVIRONMENT=production` and a missing, short, or default `JWT_SECRET` |
 
 ### Transport and API surface
@@ -105,22 +107,25 @@ to run behind HTTPS on a host you control.
 
 These are real, documented gaps rather than oversights:
 
-1. **Tokens live in `localStorage`.** CSP reduces XSS impact but cannot remove
-   it. Next step: move the session to `HttpOnly; Secure; SameSite=Strict`
-   cookies with a CSRF double-submit token.
+1. **Bearer tokens remain available for scripts** (`ALLOW_BEARER_TOKENS`,
+   default on). Set it to `false` for a cookie-only deployment; the web UI never
+   uses them.
 2. **Rate limiting is in-process.** It resets on restart and is per instance.
    Next step: a shared Redis counter, or enforce it at the edge.
 3. **Account lockout can be abused** to keep a known user out for one window
    (15 minutes by default). Acceptable for an internal tool; tune
    `LOGIN_MAX_ATTEMPTS` if it is not.
 4. **No MFA or SSO yet.** Next step: TOTP for admins, then OIDC.
-5. **No malware scanning.** Type and content checks stop accidental uploads of
+5. **CSRF relies on the double-submit pattern** rather than an origin check.
+   SameSite=Strict is the primary defence; an `Origin`/`Sec-Fetch-Site` check is
+   a cheap next step.
+6. **No malware scanning.** Type and content checks stop accidental uploads of
    the wrong file, not deliberately malicious PDFs. Next step: ClamAV on intake.
-6. **Auth events are logged, not stored in the database.** Next step: an
+7. **Auth events are logged, not stored in the database.** Next step: an
    append-only `auth_events` table with an admin view and export.
-7. **No idle timeout.** Tokens expire after 12 hours regardless of activity.
+8. **No idle timeout.** Tokens expire after 12 hours regardless of activity.
    Next step: sliding sessions with a shorter idle limit.
-8. **CSP uses `'unsafe-inline'` for scripts** because Next inlines its bootstrap.
+9. **CSP uses `'unsafe-inline'` for scripts** because Next inlines its bootstrap.
    Next step: nonce-based CSP via middleware.
 
 ## Reporting a vulnerability
