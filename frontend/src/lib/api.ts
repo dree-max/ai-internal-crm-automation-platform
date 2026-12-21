@@ -70,6 +70,24 @@ export function setSessionExpiry(expiresInSeconds: number) {
  * Browsers refuse to store SameSite=Strict cookies for a framed third-party
  * document, so the API needs to know and switch to partitioned cookies.
  */
+/**
+ * Fallback credential, kept only in memory.
+ *
+ * Some embedding contexts (sandboxed frames, hardened privacy settings) refuse
+ * to store any cookie at all. Rather than dead-ending the user, sign-in retries
+ * over the bearer endpoint and keeps the token in a closure — never in
+ * localStorage, never on disk, gone when the tab closes.
+ */
+let memoryToken: string | null = null;
+
+export function isMemorySession(): boolean {
+  return memoryToken !== null;
+}
+
+export function setMemoryToken(token: string | null) {
+  memoryToken = token;
+}
+
 export function isEmbedded(): boolean {
   if (typeof window === "undefined") return false;
   try {
@@ -81,6 +99,7 @@ export function isEmbedded(): boolean {
 }
 
 export function clearSessionHint() {
+  memoryToken = null;
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(SESSION_EXPIRY_KEY);
   window.localStorage.removeItem(TOKEN_KEY);
@@ -325,7 +344,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
 
-  if (AUTH_MODE === "bearer") {
+  if (memoryToken) {
+    headers.set("Authorization", `Bearer ${memoryToken}`);
+  } else if (AUTH_MODE === "bearer") {
     const current = getToken();
     if (current) headers.set("Authorization", `Bearer ${current}`);
   } else if (mutating) {
@@ -390,13 +411,40 @@ export const api = {
   /** Bearer-mode sign-in for scripts/API clients (returns a token). */
   login: (email: string, password: string) =>
     request<TokenResponse>("/api/auth/login", json({ email, password })),
-  /** Browser sign-in: sets HttpOnly cookies and returns no credential. */
+  /** Browser sign-in: sets HttpOnly cookies and returns no credential.
+   *
+   * If the browser refuses to keep those cookies (a framed or locked-down
+   * context), retry over the bearer endpoint and hold the token in memory so the
+   * workspace still works for the life of the tab.
+   */
   createSession: async (email: string, password: string) => {
     const session = await request<SessionResponse>(
       "/api/auth/session",
       json({ email, password }),
     );
     setSessionExpiry(session.expires_in);
+
+    if (AUTH_MODE === "cookie") {
+      try {
+        await request<User>("/api/auth/me");
+        await ensureCsrfToken();
+        return session;
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 401) throw error;
+      }
+
+      const fallback = await request<TokenResponse>("/api/auth/login", json({ email, password }));
+      if (!fallback.access_token) {
+        throw new ApiError(
+          401,
+          "This browser is blocking the session cookie and bearer sign-in is disabled on the server.",
+        );
+      }
+      setMemoryToken(fallback.access_token);
+      setSessionExpiry(fallback.expires_in);
+      return session;
+    }
+
     await ensureCsrfToken();
     return session;
   },

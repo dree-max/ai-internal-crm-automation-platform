@@ -5,6 +5,7 @@ import { Eye, EyeOff, KeyRound, Loader2, LogOut, ShieldCheck, X } from "lucide-r
 import { ApiError, api, type User } from "@/lib/api";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useToast } from "@/components/Toast";
+import { isMemorySession } from "@/lib/api";
 
 interface Props {
   user: User;

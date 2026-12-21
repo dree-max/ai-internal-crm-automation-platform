@@ -29,6 +29,13 @@ cookie's reach. CSRF protection still applies via double-submit, because
 
 Top-level visits keep `SameSite=Strict`.
 
+If a browser or proxy refuses cookies altogether (sandboxed frames, cookie-
+stripping proxies, hardened privacy modes), sign-in falls back to the bearer
+endpoint and keeps the token in a JavaScript closure: never in `localStorage`,
+never in `document.cookie`, gone when the tab closes. The Account panel states
+which mode is in use. The fallback only engages after a cookie sign-in is proven
+unusable, so normal deployments stay cookie-only.
+
 ## Threat model in one paragraph
 
 A small internal sales team uses the CRM. The assets worth protecting are client

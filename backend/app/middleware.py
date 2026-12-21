@@ -172,3 +172,56 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             )
 
         return await call_next(request)
+
+
+class AuthDiagnosticsMiddleware(BaseHTTPMiddleware):
+    """Log why an auth request did or did not carry a session.
+
+    "I sign in and it immediately expires" is almost always a cookie the browser
+    refused to store or refused to send back — a framed document, a cross-site
+    proxy, a Secure cookie on plain HTTP. Those failures are invisible from the
+    app, so record the few headers that explain them.
+    """
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if not settings.auth_diagnostics or not request.url.path.startswith("/api/auth/"):
+            return await call_next(request)
+
+        response = await call_next(request)
+
+        cookie_header = request.headers.get("cookie", "")
+        cookie_names = sorted({part.split("=", 1)[0].strip() for part in cookie_header.split(";") if "=" in part})
+        attributes = []
+        set_cookies = [
+            value.decode("latin-1")
+            for key, value in response.raw_headers
+            if key.lower() == b"set-cookie"
+        ]
+        for raw in set_cookies:
+            name = raw.split("=", 1)[0]
+            lowered = raw.lower()
+            flags = [
+                flag
+                for flag in ("httponly", "secure", "partitioned")
+                if flag in lowered
+            ]
+            samesite = next(
+                (part.split("=", 1)[1] for part in lowered.split(";") if part.strip().startswith("samesite=")),
+                "unset",
+            )
+            attributes.append(f"{name}({','.join(flags) or 'no flags'};samesite={samesite})")
+
+        logger.info(
+            "auth.diag path=%s status=%s host=%s origin=%s fetch_site=%s fetch_dest=%s "
+            "embed_hint=%s cookies=%s set_cookie=%s",
+            request.url.path,
+            response.status_code,
+            request.headers.get("host", "-"),
+            request.headers.get("origin", "-"),
+            request.headers.get("sec-fetch-site", "-"),
+            request.headers.get("sec-fetch-dest", "-"),
+            request.headers.get("x-embed-frame", "-"),
+            ",".join(cookie_names) or "none",
+            " ".join(attributes) or "none",
+        )
+        return response

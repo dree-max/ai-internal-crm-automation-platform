@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import auth, dashboard, documents, integrations, leads, proposals, users, workflows
 from app.config import settings
-from app.middleware import CSRFMiddleware, SecurityMiddleware
+from app.middleware import AuthDiagnosticsMiddleware, CSRFMiddleware, SecurityMiddleware
 from app.migrations import init_db
 from app.schemas import HealthOut
 from app.workflows.handlers import register_workflows
@@ -71,6 +71,7 @@ app.add_middleware(
     expose_headers=["X-Request-ID"],
     max_age=600,
 )
+app.add_middleware(AuthDiagnosticsMiddleware)
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(SecurityMiddleware)
 

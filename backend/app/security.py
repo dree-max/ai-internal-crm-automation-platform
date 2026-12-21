@@ -301,6 +301,11 @@ def _cookie_kwargs(max_age: int, request: Request | None = None) -> dict[str, An
         # Browsers require Secure alongside SameSite=None.
         samesite = "none"
         secure = True
+
+    if samesite == "none":
+        # Any cross-site cookie is partitioned: it then survives third-party
+        # cookie blocking and cannot be read from an unrelated top-level site.
+        secure = True
         partitioned = True
 
     return {

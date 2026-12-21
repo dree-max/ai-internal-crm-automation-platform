@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     auth_cookie_samesite: str = "strict"
     # None -> Secure cookies in production, plain HTTP allowed in development.
     auth_cookie_secure: bool | None = None
+    # Log which cookie attributes each auth request/response carried. Invaluable
+    # when someone reports "I get signed out immediately" behind a proxy or frame.
+    auth_diagnostics: bool = True
     allow_bearer_tokens: bool = True
 
     # HTTP hardening
