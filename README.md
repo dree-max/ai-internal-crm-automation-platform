@@ -290,6 +290,23 @@ cd backend
 .\.venv\Scripts\python.exe scripts\migrate_sqlite_to_postgres.py --target-url "postgresql+psycopg://user:password@host:5432/crm"
 ```
 
+### Hosted deployment (Netlify + Render + Supabase)
+
+The repo includes `netlify.toml` (Next.js frontend via
+`@netlify/plugin-nextjs`). A working production topology:
+
+| Piece | Host | Configuration |
+| --- | --- | --- |
+| Frontend | Netlify | Builds from `netlify.toml` (`base = "frontend"`, `publish = ".next"`). Set `NEXT_PUBLIC_API_URL` to the public API URL in the site's build environment — `NEXT_PUBLIC_*` values are inlined at build time, so redeploy after changing it. |
+| API | Render web service (Docker) | Repo root with Root Directory `backend` (uses `backend/Dockerfile`), health check path `/health`, plan `free`. Env: `ENVIRONMENT=production`, `DATABASE_URL` (Postgres URL), `JWT_SECRET` (≥32 random chars), `AUTO_MIGRATE=true`, `SCHEDULER_ENABLED=true`, `CORS_ORIGINS=https://<your-site>.netlify.app` (comma-separated for aliases). Render redeploys when env vars change; trigger a manual deploy if needed. |
+| Database | Supabase Postgres | Use the session pooler connection string (`postgresql+psycopg://<user>.<project-ref>:<password>@aws-1-<region>.pooler.supabase.com:5432/postgres`). The initial Alembic migration creates all tables on first boot. |
+
+Notes: Render's free tier spins the API down after idle, so the first request
+after a pause can take ~30–60 s. A fresh workspace starts empty — the first
+account registered through the UI becomes the admin. On the free Render plan
+uploaded documents live on ephemeral local disk, so they are lost on redeploy
+(use a persistent disk or object storage for durable document storage).
+
 ### Security and email
 
 - With `ENVIRONMENT=production` the app **refuses to start** unless
