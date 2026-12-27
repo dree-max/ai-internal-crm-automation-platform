@@ -45,6 +45,83 @@ def test_local_extractor_handles_empty_and_unstructured_text():
     assert single_line.client_goals == ["Hello there."]
 
 
+def test_local_extractor_recognizes_wrapped_calendar_milestones():
+    text = """MOONLIGHTAI SOLUTIONS
+AI-Powered CRM & Workflow Automation
+PRICING MODEL: Fixed fee, milestone-based payments (illustrative).
+ESTIMATED BUDGET RANGE: UGX 4,000,000 to UGX 6,000,000 (illustrative).
+MILESTONE DATES: 8 January 2027 discovery sign-off; 15 January 2027 CRM
+configuration; 22 January 2027 automation testing; 29 January 2027 launch and
+handover.
+PROJECT START DATE: 4 January 2027 (illustrative).
+TARGET LAUNCH DATE: 29 January 2027 (illustrative).
+"""
+    result = _local_extract_requirements(text, "proposal.pdf")
+    assert "8 January 2027" in result.timeline_signal
+    assert "29 January 2027" in result.timeline_signal
+    assert "launch and handover" in result.timeline_signal
+    assert "Target launch timeline or milestone dates" not in result.missing_details
+    assert "UGX 4,000,000" in result.budget_signal
+    assert not any("MILESTONE DATES" in item for item in result.deliverables)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Rollout: go-live 29/01/2027.",
+        "The implementation is planned for 15 March 2027.",
+        "Phase 1: discovery\nPhase 2: build",
+        "We expect to launch within 3 months.",
+        "Target: end of Q3 2027.",
+        "Kickoff by end of March.",
+        "Week 1: Discovery, Week 2: Configuration",
+        "The migration will happen next quarter.",
+        "Budget: EUR 12,000 approved.",
+        "Estimated cost: UGX 4,000,000 to UGX 6,000,000.",
+    ],
+)
+def test_local_extractor_detects_broader_timeline_and_budget_formats(text):
+    result = _local_extract_requirements(text, "brief.txt")
+    assert result.timeline_signal != "Not specified" or "UGX" in text or "EUR" in text
+    assert result.budget_signal != "Not specified" or ("UGX" not in text and "EUR" not in text)
+    if result.timeline_signal != "Not specified":
+        assert "Target launch timeline or milestone dates" not in result.missing_details
+    if result.budget_signal != "Not specified":
+        assert "Estimated budget range or pricing model preference" not in result.missing_details
+
+
+def test_local_extractor_ignores_document_date_as_timeline():
+    result = _local_extract_requirements(
+        "Proposal date 27 December 2026\nScope: build a CRM dashboard.", "quote.txt"
+    )
+    assert result.timeline_signal == "Not specified"
+    assert "Target launch timeline or milestone dates" in result.missing_details
+
+
+def test_llm_extraction_is_repaired_with_local_signals(monkeypatch):
+    monkeypatch.setattr(settings, "ai_provider", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", "key")
+    monkeypatch.setattr(
+        llm_module,
+        "complete",
+        lambda *a, **k: LLMResponse(
+            text=(
+                '{"client_goals": ["Automate intake"], "deliverables": ["Kanban CRM"], '
+                '"timeline_signal": "Not specified", "budget_signal": "Not specified", '
+                '"missing_details": ["Target launch timeline or milestone dates", '
+                '"Estimated budget range or pricing model preference", "Decision-maker sign-off"], '
+                '"summary": "Done"}'
+            ),
+            model="gpt-test",
+        ),
+    )
+    result = extract_document_requirements(SAMPLE_TEXT, "rfp.txt")
+    assert result.ai_generated is True
+    assert "6 weeks" in result.requirements.timeline_signal
+    assert "20,000" in result.requirements.budget_signal
+    assert result.requirements.missing_details == ["Decision-maker sign-off"]
+
+
 def test_json_parser_handles_fences_and_noise():
     assert _json_from_text('```json\n{"a": 1}\n```') == {"a": 1}
     assert _json_from_text('Sure! {"a": 2} hope that helps') == {"a": 2}
