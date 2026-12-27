@@ -17,6 +17,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@netlify/plugin-nextjs": "^5.16.13",
     "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "^22.0.0",

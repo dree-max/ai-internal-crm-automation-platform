@@ -1,0 +1,14 @@
+# Netlify deployment for the Next.js frontend.
+# The FastAPI backend + PostgreSQL run separately; point NEXT_PUBLIC_API_URL
+# at the backend's public URL in Netlify site environment variables.
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "20"
+  NEXT_TELEMETRY_DISABLED = "1"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
